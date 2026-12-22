@@ -120,6 +120,18 @@ public final class SessionCoordinator {
         )
     }
 
+    public func updateSettings(_ newSettings: AppSettings) {
+        settings = newSettings
+        sessionStore.saveSettings(newSettings)
+        latestSummary = UsageCalculator.computeSummary(
+            session: session,
+            currentBattery: latestBattery,
+            classifier: metadataCache,
+            settings: newSettings,
+            dataSourceName: powerProvider.name
+        )
+    }
+
     private func resetSession(at snapshot: BatterySnapshot) {
         let nowTs = snapshot.timestamp.timeIntervalSince1970
         let currentMaxID = powerProvider.latestRowID()

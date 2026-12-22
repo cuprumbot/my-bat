@@ -3,23 +3,29 @@ import MyBatCore
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+    private var mainWindow: NSWindow?
+    private let mainWindowUIState = MainWindowUIState()
+    private let settingsUIState = SettingsUIState()
     private var batteryMonitor: BatteryMonitor!
     private var viewModel: MyBatViewModel!
 
-    private var refreshTimer: Timer?
     private var lastRenderedState: BatteryStateLabel?
     private var lastRenderedPercent: Int?
     private var lastRenderedDarkMode: Bool?
     private var appearanceObserverView: AppearanceObserverView?
+    private var refreshTimer: Timer?
     private var isSleeping = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         batteryMonitor = BatteryMonitor()
         let coordinator = SessionCoordinator(batteryMonitor: batteryMonitor)
         viewModel = MyBatViewModel(coordinator: coordinator)
+        viewModel.onSummaryChange = { [weak self] in
+            self?.updateStatusItemAppearance()
+        }
 
         configurePopover()
         configureStatusItem()
@@ -67,7 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             rootView: PopoverView(
                 viewModel: viewModel,
                 onOpenFullView: { [weak self] in
-                    self?.openFullViewPlaceholder()
+                    self?.popover.performClose(nil)
+                    self?.openMainWindow()
                 },
                 onQuit: {
                     NSApp.terminate(nil)
@@ -88,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if event.type == .rightMouseUp {
             popover.performClose(sender)
-            openFullViewPlaceholder()
+            openMainWindow()
         } else {
             togglePopover(from: sender)
         }
@@ -149,7 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Pause Powerlog polling on AC power; IOKit notifications still update BAT/CHG/PLG and peak charge.
         guard !viewModel.currentBattery.externalConnected else { return }
 
-        let interval: TimeInterval = popover.isShown ? 15.0 : 60.0
+        let isAnyUIOpen = popover.isShown || (mainWindow?.isVisible == true)
+        let interval: TimeInterval = isAnyUIOpen ? 15.0 : 60.0
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.isSleeping else { return }
@@ -203,12 +211,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleRefreshTimer()
     }
 
-    private func openFullViewPlaceholder() {
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === mainWindow {
+            DispatchQueue.main.async { [weak self] in
+                self?.scheduleRefreshTimer()
+            }
+        }
+    }
+
+    private func openMainWindow() {
+        if mainWindow == nil {
+            let hosting = NSHostingController(
+                rootView: MainWindowView(
+                    viewModel: viewModel,
+                    uiState: mainWindowUIState,
+                    settingsState: settingsUIState
+                )
+            )
+            let window = NSWindow(contentViewController: hosting)
+            window.title = "MyBat"
+            window.setContentSize(NSSize(width: 560, height: 520))
+            window.minSize = NSSize(width: 460, height: 380)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.setFrameAutosaveName("MyBatMainWindow")
+            window.center()
+            mainWindow = window
+        }
+
+        viewModel.refresh(trackPowerlog: !viewModel.currentBattery.externalConnected)
+        updateStatusItemAppearance()
+
         NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Full View arrives in Phase 4"
-        alert.informativeText = "Right-click detection works. The full window with the <0.5% disclosure toggle, watchlist settings, Reset confirmation, and Launch at Login will be implemented next."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        mainWindow?.makeKeyAndOrderFront(nil)
+        scheduleRefreshTimer()
     }
 }
