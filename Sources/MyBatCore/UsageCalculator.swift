@@ -1,0 +1,246 @@
+import Foundation
+
+public enum UsageCalculator {
+    public static let macOSSystemId = "__macos_system__"
+    public static let macOSSystemName = "macOS System"
+    public static let screenAndHardwareId = "__screen_and_hardware__"
+    public static let screenAndHardwareName = "Screen and Hardware"
+
+    public static let defaultChargeGainResetThreshold = 10.0
+    public static let defaultChargeLimitResetThreshold = 80.0
+    public static let popoverMaxRealApps = 5
+
+    /// Returns true if unplugging after this plug session should start a fresh tracking session.
+    public static func shouldResetOnUnplug(
+        plugStartPercent: Double,
+        plugPeakPercent: Double,
+        chargeGainThreshold: Double = defaultChargeGainResetThreshold,
+        chargeLimitThreshold: Double = defaultChargeLimitResetThreshold
+    ) -> Bool {
+        let gained = plugPeakPercent - plugStartPercent
+        return gained > chargeGainThreshold || plugPeakPercent >= chargeLimitThreshold
+    }
+
+    /// Finds the most recent battery history point that starts the current session
+    /// (walking backward from newest, stopping at the latest unplug after a qualifying charge).
+    /// Expects `historyNewestFirst` sorted descending by timestamp.
+    public static func findCurrentSessionBaseline(
+        from historyNewestFirst: [BatteryHistoryPoint],
+        chargeGainThreshold: Double = defaultChargeGainResetThreshold,
+        chargeLimitThreshold: Double = defaultChargeLimitResetThreshold
+    ) -> SessionBaseline? {
+        guard let newest = historyNewestFirst.first else { return nil }
+
+        // Walk chronologically (oldest -> newest) so plug-in/peak/unplug state matches runtime behavior.
+        let chronological = historyNewestFirst.reversed()
+        var sessionStart: BatteryHistoryPoint = newest
+        var inPlug = false
+        var plugStartPct = 0.0
+        var plugPeakPct = 0.0
+        var hasFoundAnyStart = false
+
+        for point in chronological {
+            let pct = rawOrDisplayPercent(point)
+            if !hasFoundAnyStart {
+                sessionStart = point
+                hasFoundAnyStart = true
+                if point.externalConnected {
+                    inPlug = true
+                    plugStartPct = pct
+                    plugPeakPct = pct
+                }
+                continue
+            }
+
+            if point.externalConnected {
+                if !inPlug {
+                    inPlug = true
+                    plugStartPct = pct
+                    plugPeakPct = pct
+                } else {
+                    plugPeakPct = max(plugPeakPct, pct)
+                }
+            } else if inPlug {
+                inPlug = false
+                if shouldResetOnUnplug(
+                    plugStartPercent: plugStartPct,
+                    plugPeakPercent: plugPeakPct,
+                    chargeGainThreshold: chargeGainThreshold,
+                    chargeLimitThreshold: chargeLimitThreshold
+                ) {
+                    sessionStart = point
+                }
+            }
+        }
+
+        return SessionBaseline(
+            timestamp: sessionStart.timestamp,
+            rawMah: sessionStart.rawCurrentMah,
+            rawMaxMah: sessionStart.rawMaxMah,
+            voltageMv: sessionStart.voltageMv,
+            displayPercent: sessionStart.displayPercent
+        )
+    }
+
+    /// Computes total awake seconds across battery history points since `startTimestamp`,
+    /// ignoring sleep gaps larger than `maxSampleGapSeconds`.
+    public static func estimateAwakeSeconds(
+        historyNewestFirst: [BatteryHistoryPoint],
+        sinceTimestamp: TimeInterval,
+        untilTimestamp: TimeInterval,
+        maxSampleGapSeconds: TimeInterval = 900
+    ) -> Double {
+        let relevant = historyNewestFirst
+            .filter { $0.timestamp >= sinceTimestamp && $0.timestamp <= untilTimestamp }
+            .sorted { $0.timestamp < $1.timestamp }
+
+        guard relevant.count >= 2 else {
+            let raw = max(0, untilTimestamp - sinceTimestamp)
+            return min(raw, maxSampleGapSeconds)
+        }
+
+        var awake = 0.0
+        for i in 1..<relevant.count {
+            let dt = relevant[i].timestamp - relevant[i - 1].timestamp
+            if dt > 0 && dt <= maxSampleGapSeconds {
+                awake += dt
+            }
+        }
+
+        let tail = untilTimestamp - (relevant.last?.timestamp ?? untilTimestamp)
+        if tail > 0 && tail <= maxSampleGapSeconds {
+            awake += tail
+        }
+        return awake
+    }
+
+    public static func computeSummary(
+        session: TrackingSession,
+        currentBattery: BatterySnapshot,
+        classifier: AppClassifying,
+        settings: AppSettings,
+        dataSourceName: String
+    ) -> UsageSummary {
+        let packJoules = max(session.fullPackJoules, currentBattery.fullPackJoules)
+        let maxMah = Double(max(session.startRawMaxMah, currentBattery.rawMaxMah))
+        let rawDropPercent: Double
+        if maxMah > 0 {
+            rawDropPercent = max(0, Double(session.startRawMah - currentBattery.rawCurrentMah) / maxMah * 100.0)
+        } else {
+            rawDropPercent = max(0, Double(session.startDisplayPercent - currentBattery.displayPercent))
+        }
+
+        let minRateSeconds = max(0, settings.minRateMinutes * 60.0)
+        let sessionAwakeSeconds = max(0, session.awakeSeconds)
+        let sessionAwakeHours = sessionAwakeSeconds / 3600.0
+
+        var appEntries: [AppUsage] = []
+        var systemEnergyJoules = 0.0
+
+        for (key, item) in session.accumulatedByKey {
+            guard item.energyJoules > 0 else { continue }
+            if classifier.isUserFacingApp(bundleId: item.bundleId, launchdName: item.launchdName) {
+                let pct = packJoules > 0 ? (item.energyJoules / packJoules * 100.0) : 0
+                let effectiveActive = sessionAwakeSeconds > 0
+                    ? min(item.activeSeconds, sessionAwakeSeconds)
+                    : item.activeSeconds
+                let rate: Double? = (effectiveActive >= minRateSeconds && effectiveActive > 0)
+                    ? (pct / (effectiveActive / 3600.0))
+                    : nil
+
+                appEntries.append(AppUsage(
+                    id: key,
+                    displayName: classifier.displayName(bundleId: item.bundleId, launchdName: item.launchdName),
+                    bundleId: item.bundleId.isEmpty ? nil : item.bundleId,
+                    kind: .app,
+                    energyJoules: item.energyJoules,
+                    percentOfBattery: pct,
+                    activeSeconds: effectiveActive,
+                    percentPerHour: rate
+                ))
+            } else {
+                systemEnergyJoules += item.energyJoules
+            }
+        }
+
+        appEntries.sort {
+            if $0.percentOfBattery != $1.percentOfBattery {
+                return $0.percentOfBattery > $1.percentOfBattery
+            }
+            return $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+
+        let topApps = Array(appEntries.prefix(popoverMaxRealApps))
+        let totalAppsPct = appEntries.reduce(0) { $0 + $1.percentOfBattery }
+
+        let systemPct = packJoules > 0 ? (systemEnergyJoules / packJoules * 100.0) : 0
+        let systemRate: Double? = (sessionAwakeSeconds >= minRateSeconds && sessionAwakeHours > 0)
+            ? (systemPct / sessionAwakeHours)
+            : nil
+        let macOSSystem: AppUsage? = systemEnergyJoules > 0 ? AppUsage(
+            id: macOSSystemId,
+            displayName: macOSSystemName,
+            bundleId: nil,
+            kind: .macOSSystem,
+            energyJoules: systemEnergyJoules,
+            percentOfBattery: systemPct,
+            activeSeconds: sessionAwakeSeconds,
+            percentPerHour: systemRate
+        ) : nil
+
+        let residualPct = max(0, rawDropPercent - totalAppsPct - systemPct)
+        let residualJoules = packJoules > 0 ? (residualPct / 100.0 * packJoules) : 0
+        let residualRate: Double? = (sessionAwakeSeconds >= minRateSeconds && sessionAwakeHours > 0)
+            ? (residualPct / sessionAwakeHours)
+            : nil
+        let screenAndHardware: AppUsage? = residualPct > 0.0001 ? AppUsage(
+            id: screenAndHardwareId,
+            displayName: screenAndHardwareName,
+            bundleId: nil,
+            kind: .screenAndHardware,
+            energyJoules: residualJoules,
+            percentOfBattery: residualPct,
+            activeSeconds: sessionAwakeSeconds,
+            percentPerHour: residualRate
+        ) : nil
+
+        return UsageSummary(
+            sessionStart: Date(timeIntervalSince1970: session.startTimestamp),
+            elapsedSessionSeconds: sessionAwakeSeconds,
+            batteryDropPercent: rawDropPercent,
+            currentBattery: currentBattery,
+            topApps: topApps,
+            allApps: appEntries,
+            macOSSystem: macOSSystem,
+            screenAndHardware: screenAndHardware,
+            dataSourceName: dataSourceName
+        )
+    }
+
+    /// Splits real apps for the full view: visible apps meet the hide threshold OR are watchlisted with > 0 energy.
+    public static func partitionForFullView(
+        apps: [AppUsage],
+        settings: AppSettings
+    ) -> (visible: [AppUsage], hidden: [AppUsage]) {
+        let watchlist = Set(settings.watchlistBundleIds)
+        var visible: [AppUsage] = []
+        var hidden: [AppUsage] = []
+
+        for app in apps {
+            let isWatchlisted = app.bundleId.map { watchlist.contains($0) } ?? false
+            if app.percentOfBattery >= settings.hideThresholdPercent || (isWatchlisted && app.energyJoules > 0) {
+                visible.append(app)
+            } else {
+                hidden.append(app)
+            }
+        }
+        return (visible, hidden)
+    }
+
+    private static func rawOrDisplayPercent(_ point: BatteryHistoryPoint) -> Double {
+        if point.rawMaxMah > 0 {
+            return Double(point.rawCurrentMah) / Double(point.rawMaxMah) * 100.0
+        }
+        return Double(point.displayPercent)
+    }
+}
