@@ -1,0 +1,15 @@
+# SwiftPM / Build outputs
+.build/
+.swiftpm/
+build/
+*.app/
+*.dSYM/
+
+# macOS
+.DS_Store
+._*
+
+# Editors
+.vscode/
+.idea/
+*.xcuserdata
