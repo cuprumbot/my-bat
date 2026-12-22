@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var refreshTimer: Timer?
     private var lastRenderedState: BatteryStateLabel?
     private var lastRenderedPercent: Int?
+    private var lastRenderedDarkMode: Bool?
+    private var appearanceObserverView: AppearanceObserverView?
     private var isSleeping = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -48,6 +50,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.imagePosition = .imageOnly
         button.setAccessibilityLabel("MyBat battery usage")
+
+        let observer = AppearanceObserverView(frame: button.bounds)
+        observer.autoresizingMask = [.width, .height]
+        observer.onAppearanceChange = { [weak self] in
+            Task { @MainActor in
+                self?.updateStatusItemAppearance(force: true)
+            }
+        }
+        button.addSubview(observer)
+        appearanceObserverView = observer
     }
 
     private func configurePopover() {
@@ -104,18 +116,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         scheduleRefreshTimer()
     }
 
-    private func updateStatusItemAppearance() {
+    private func updateStatusItemAppearance(force: Bool = false) {
         guard let button = statusItem?.button else { return }
         let label = viewModel.currentBattery.stateLabel
         let percent = viewModel.currentBattery.displayPercent
+        let isDarkMenuBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
-        if label == lastRenderedState && percent == lastRenderedPercent {
+        if !force,
+           label == lastRenderedState,
+           percent == lastRenderedPercent,
+           isDarkMenuBar == lastRenderedDarkMode {
             return
         }
 
         lastRenderedState = label
         lastRenderedPercent = percent
-        button.image = StatusBarImageRenderer.render(label: label, percent: percent)
+        lastRenderedDarkMode = isDarkMenuBar
+        button.image = StatusBarImageRenderer.render(
+            label: label,
+            percent: percent,
+            isDarkMenuBar: isDarkMenuBar
+        )
         button.toolTip = "MyBat: \(percent)% (\(label.statusDescription))"
     }
 
