@@ -14,7 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private var lastRenderedState: BatteryStateLabel?
     private var lastRenderedPercent: Int?
-    private var lastRenderedDarkMode: Bool?
     private var refreshTimer: Timer?
     private var isSleeping = false
 
@@ -37,7 +36,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         batteryMonitor.startMonitoring()
 
-        registerThemeObserver()
         registerSleepObservers()
         scheduleRefreshTimer()
     }
@@ -46,7 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         refreshTimer?.invalidate()
         batteryMonitor?.stopMonitoring()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     private func configureStatusItem() {
@@ -114,44 +111,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         scheduleRefreshTimer()
     }
 
-    private func isSystemDarkMode() -> Bool {
-        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
-    }
-
-    private func registerThemeObserver() {
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(handleThemeChanged),
-            name: Notification.Name("AppleInterfaceThemeChangedNotification"),
-            object: nil
-        )
-    }
-
-    @objc private func handleThemeChanged() {
-        DispatchQueue.main.async { [weak self] in
-            self?.updateStatusItemAppearance()
-        }
-    }
-
     private func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let label = viewModel.currentBattery.stateLabel
         let percent = viewModel.currentBattery.displayPercent
-        let isDarkMenuBar = isSystemDarkMode()
 
-        if label == lastRenderedState,
-           percent == lastRenderedPercent,
-           isDarkMenuBar == lastRenderedDarkMode {
+        if label == lastRenderedState && percent == lastRenderedPercent {
             return
         }
 
         lastRenderedState = label
         lastRenderedPercent = percent
-        lastRenderedDarkMode = isDarkMenuBar
         button.image = StatusBarImageRenderer.render(
             label: label,
-            percent: percent,
-            isDarkMenuBar: isDarkMenuBar
+            percent: percent
         )
         button.toolTip = "MyBat: \(percent)% (\(label.statusDescription))"
     }

@@ -97,6 +97,11 @@ public final class AppMetadataCache: AppClassifying {
             return true
         }
 
+        // Always recognize MyBat itself even while running from a local build directory.
+        if path == Bundle.main.bundleURL.path || path.hasSuffix("/MyBat.app") {
+            return true
+        }
+
         return false
     }
 
