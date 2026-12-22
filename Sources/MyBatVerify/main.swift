@@ -111,6 +111,11 @@ struct MyBatVerifyMain {
             isCharging: false
         )
         let settings = AppSettings(watchlistBundleIds: ["a.6"], hideThresholdPercent: 0.5, minRateMinutes: 5.0)
+        session.recordBatteryLevel(
+            rawCurrentMah: endBat.rawCurrentMah,
+            isExternalConnected: endBat.externalConnected,
+            wasExternalConnected: false
+        )
         let summary = UsageCalculator.computeSummary(
             session: session,
             currentBattery: endBat,
@@ -153,6 +158,66 @@ struct MyBatVerifyMain {
         ]
         let baseline = UsageCalculator.findCurrentSessionBaseline(from: history)
         check(baseline?.timestamp == 200, "baseline should skip small +5% plug-in below 80%")
+
+        // 7. Cumulative discharge survives small top-up and ignores upward gauge jitter
+        var cumSession = TrackingSession(
+            startTimestamp: 1000,
+            startRawMah: 1000,
+            startRawMaxMah: 4000,
+            startVoltageMv: 10000,
+            startDisplayPercent: 25,
+            awakeSeconds: 600
+        )
+        // Small +5% top-up (1000 -> 1200 mAh)
+        cumSession.recordBatteryLevel(rawCurrentMah: 1200, isExternalConnected: true, wasExternalConnected: false)
+        // Unplug at 1200 mAh
+        cumSession.recordBatteryLevel(rawCurrentMah: 1200, isExternalConnected: false, wasExternalConnected: true)
+        // Discharge 1200 -> 1080 mAh (= 120 mAh = 3.0% of 4000 mAh!)
+        cumSession.recordBatteryLevel(rawCurrentMah: 1080, isExternalConnected: false, wasExternalConnected: false)
+        // Upward jitter bounce 1080 -> 1085 -> 1080 must NOT double-count
+        cumSession.recordBatteryLevel(rawCurrentMah: 1085, isExternalConnected: false, wasExternalConnected: false)
+        cumSession.recordBatteryLevel(rawCurrentMah: 1080, isExternalConnected: false, wasExternalConnected: false)
+        checkApprox(cumSession.cumulativeDischargedMah, 120.0, tolerance: 0.01, "cumulative discharge counts 120mAh after +5% top-up without jitter double-count")
+
+        // Verify summary uses cumulativeDischargedMah even though endRaw (1080) > startRaw (1000)
+        let afterTopUpBat = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 1600),
+            displayPercent: 27,
+            rawCurrentMah: 1080,
+            rawMaxMah: 4000,
+            voltageMv: 10000,
+            externalConnected: false,
+            isCharging: false
+        )
+        let cumSummary = UsageCalculator.computeSummary(
+            session: cumSession,
+            currentBattery: afterTopUpBat,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        checkApprox(cumSummary.batteryDropPercent, 3.0, tolerance: 0.01, "summary drop reflects cumulative 3.0% even above startRawMah")
+        checkApprox(cumSummary.screenAndHardware?.percentOfBattery ?? 0, 3.0, tolerance: 0.01, "Screen and Hardware appears immediately after discharge post-top-up")
+
+        // 8. Legacy session.json without cumulativeDischargedMah/lastRawMah decodes cleanly
+        let legacyJSON = """
+        {
+          "accumulatedByKey": {},
+          "awakeSeconds": 120,
+          "lastBatteryTimestamp": 1000,
+          "lastSeenPowerlogRowID": 10,
+          "lastSeenTimestamp": 1000,
+          "startDisplayPercent": 50,
+          "startRawMah": 2000,
+          "startRawMaxMah": 4000,
+          "startTimestamp": 900,
+          "startVoltageMv": 11500,
+          "voltageSampleCount": 1,
+          "voltageSumMv": 11500
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try? JSONDecoder().decode(TrackingSession.self, from: legacyJSON)
+        check(decodedLegacy != nil && decodedLegacy?.cumulativeDischargedMah == 0 && decodedLegacy?.lastRawMah == nil, "legacy session.json decodes cleanly")
     }
 
     private static func runLiveProbe() {

@@ -114,6 +114,36 @@ public enum UsageCalculator {
         return awake
     }
 
+    /// Estimates cumulative discharged mAh across battery history points since `startTimestamp`,
+    /// ignoring upward bumps from small top-ups (<10% below 80%) and gauge noise.
+    public static func estimateCumulativeDischargedMah(
+        historyNewestFirst: [BatteryHistoryPoint],
+        sinceTimestamp: TimeInterval
+    ) -> Double {
+        let chronological = historyNewestFirst
+            .filter { $0.timestamp >= sinceTimestamp }
+            .sorted { $0.timestamp < $1.timestamp }
+        guard let first = chronological.first else { return 0 }
+
+        var discharged = 0.0
+        var anchorMah = first.rawCurrentMah
+        var wasExternal = first.externalConnected
+
+        for point in chronological.dropFirst() {
+            if point.externalConnected {
+                anchorMah = point.rawCurrentMah
+                wasExternal = true
+            } else if wasExternal {
+                anchorMah = point.rawCurrentMah
+                wasExternal = false
+            } else if point.rawCurrentMah < anchorMah {
+                discharged += Double(anchorMah - point.rawCurrentMah)
+                anchorMah = point.rawCurrentMah
+            }
+        }
+        return discharged
+    }
+
     public static func computeSummary(
         session: TrackingSession,
         currentBattery: BatterySnapshot,
@@ -125,7 +155,11 @@ public enum UsageCalculator {
         let maxMah = Double(max(session.startRawMaxMah, currentBattery.rawMaxMah))
         let rawDropPercent: Double
         if maxMah > 0 {
-            rawDropPercent = max(0, Double(session.startRawMah - currentBattery.rawCurrentMah) / maxMah * 100.0)
+            if session.lastRawMah != nil {
+                rawDropPercent = max(0, session.cumulativeDischargedMah / maxMah * 100.0)
+            } else {
+                rawDropPercent = max(0, Double(session.startRawMah - currentBattery.rawCurrentMah) / maxMah * 100.0)
+            }
         } else {
             rawDropPercent = max(0, Double(session.startDisplayPercent - currentBattery.displayPercent))
         }

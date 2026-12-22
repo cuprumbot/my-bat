@@ -35,7 +35,15 @@ public final class SessionCoordinator {
         )
         self.latestBattery = snapshot
 
-        if let existing = sessionStore.loadSession() {
+        if var existing = sessionStore.loadSession() {
+            // Migrate legacy session.json that predates cumulativeDischargedMah / lastRawMah.
+            if existing.lastRawMah == nil {
+                if !snapshot.externalConnected && existing.startRawMah > snapshot.rawCurrentMah {
+                    existing.cumulativeDischargedMah = Double(existing.startRawMah - snapshot.rawCurrentMah)
+                }
+                existing.lastRawMah = snapshot.rawCurrentMah
+                sessionStore.saveSession(existing)
+            }
             self.session = existing
         } else {
             self.session = Self.bootstrapSession(
@@ -81,6 +89,11 @@ public final class SessionCoordinator {
             }
         }
 
+        session.recordBatteryLevel(
+            rawCurrentMah: nowSnapshot.rawCurrentMah,
+            isExternalConnected: nowSnapshot.externalConnected,
+            wasExternalConnected: wasExternal
+        )
         session.recordVoltageSample(nowSnapshot.voltageMv)
 
         // Advance awake seconds (ignoring long sleep gaps > 15 min).
@@ -199,7 +212,12 @@ public final class SessionCoordinator {
                         plugStartPercent: currentBattery.rawPercent,
                         plugPeakPercent: currentBattery.rawPercent
                     )
-                    : nil
+                    : nil,
+                cumulativeDischargedMah: UsageCalculator.estimateCumulativeDischargedMah(
+                    historyNewestFirst: history,
+                    sinceTimestamp: baseline.timestamp
+                ),
+                lastRawMah: currentBattery.rawCurrentMah
             )
             let samples = powerProvider.fetchSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
             for sample in samples {

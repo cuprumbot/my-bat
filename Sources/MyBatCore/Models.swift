@@ -167,6 +167,8 @@ public struct TrackingSession: Codable, Equatable, Sendable {
     public var voltageSampleCount: Int
     public var accumulatedByKey: [String: AccumulatedCoalition]
     public var plugTracking: PlugTrackingState?
+    public var cumulativeDischargedMah: Double
+    public var lastRawMah: Int?
 
     public init(
         startTimestamp: TimeInterval,
@@ -177,7 +179,9 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         lastSeenPowerlogRowID: Int64 = 0,
         lastSeenTimestamp: TimeInterval? = nil,
         awakeSeconds: Double = 0,
-        plugTracking: PlugTrackingState? = nil
+        plugTracking: PlugTrackingState? = nil,
+        cumulativeDischargedMah: Double = 0,
+        lastRawMah: Int? = nil
     ) {
         self.startTimestamp = startTimestamp
         self.startRawMah = startRawMah
@@ -192,6 +196,47 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         self.voltageSampleCount = 1
         self.accumulatedByKey = [:]
         self.plugTracking = plugTracking
+        self.cumulativeDischargedMah = cumulativeDischargedMah
+        self.lastRawMah = lastRawMah ?? startRawMah
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        startTimestamp = try container.decode(TimeInterval.self, forKey: .startTimestamp)
+        startRawMah = try container.decode(Int.self, forKey: .startRawMah)
+        startRawMaxMah = try container.decode(Int.self, forKey: .startRawMaxMah)
+        startVoltageMv = try container.decode(Int.self, forKey: .startVoltageMv)
+        startDisplayPercent = try container.decode(Int.self, forKey: .startDisplayPercent)
+        lastSeenPowerlogRowID = try container.decode(Int64.self, forKey: .lastSeenPowerlogRowID)
+        lastSeenTimestamp = try container.decode(TimeInterval.self, forKey: .lastSeenTimestamp)
+        lastBatteryTimestamp = try container.decode(TimeInterval.self, forKey: .lastBatteryTimestamp)
+        awakeSeconds = try container.decode(Double.self, forKey: .awakeSeconds)
+        voltageSumMv = try container.decode(Double.self, forKey: .voltageSumMv)
+        voltageSampleCount = try container.decode(Int.self, forKey: .voltageSampleCount)
+        accumulatedByKey = try container.decode([String: AccumulatedCoalition].self, forKey: .accumulatedByKey)
+        plugTracking = try container.decodeIfPresent(PlugTrackingState.self, forKey: .plugTracking)
+        cumulativeDischargedMah = try container.decodeIfPresent(Double.self, forKey: .cumulativeDischargedMah) ?? 0
+        lastRawMah = try container.decodeIfPresent(Int.self, forKey: .lastRawMah)
+    }
+
+    /// Updates cumulative discharge safely across small top-ups and fuel-gauge jitter.
+    public mutating func recordBatteryLevel(rawCurrentMah: Int, isExternalConnected: Bool, wasExternalConnected: Bool) {
+        if isExternalConnected {
+            lastRawMah = rawCurrentMah
+            return
+        }
+
+        if wasExternalConnected || lastRawMah == nil {
+            // Resuming discharge after unplugging (without auto-reset): re-anchor at the new higher level.
+            lastRawMah = rawCurrentMah
+            return
+        }
+
+        if let prevMah = lastRawMah, rawCurrentMah < prevMah {
+            cumulativeDischargedMah += Double(prevMah - rawCurrentMah)
+            lastRawMah = rawCurrentMah
+        }
+        // Ignore small upward gauge bounces while continuously discharging to avoid double-counting.
     }
 
     public var averageVoltageMv: Double {
