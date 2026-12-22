@@ -223,9 +223,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === mainWindow {
             DispatchQueue.main.async { [weak self] in
-                self?.scheduleRefreshTimer()
+                guard let self else { return }
+                if self.mainWindow?.isVisible != true {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+                self.scheduleRefreshTimer()
             }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openMainWindow()
+        return true
     }
 
     private func openMainWindow() {
@@ -252,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         viewModel.refresh(trackPowerlog: !viewModel.currentBattery.externalConnected)
         updateStatusItemAppearance()
 
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
         scheduleRefreshTimer()
