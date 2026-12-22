@@ -1,8 +1,193 @@
 import AppKit
+import MyBatCore
+import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private var statusItem: NSStatusItem!
+    private var popover: NSPopover!
+    private var batteryMonitor: BatteryMonitor!
+    private var viewModel: MyBatViewModel!
+
+    private var refreshTimer: Timer?
+    private var lastRenderedState: BatteryStateLabel?
+    private var lastRenderedPercent: Int?
+    private var isSleeping = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Phase 1 scaffold — menu bar item and popover arrive in Phase 3.
+        batteryMonitor = BatteryMonitor()
+        let coordinator = SessionCoordinator(batteryMonitor: batteryMonitor)
+        viewModel = MyBatViewModel(coordinator: coordinator)
+
+        configurePopover()
+        configureStatusItem()
+        updateStatusItemAppearance()
+
+        batteryMonitor.onPowerSourceChange = { [weak self] snapshot in
+            Task { @MainActor in
+                self?.handleBatteryChange(snapshot)
+            }
+        }
+        batteryMonitor.startMonitoring()
+
+        registerSleepObservers()
+        scheduleRefreshTimer()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        refreshTimer?.invalidate()
+        batteryMonitor?.stopMonitoring()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    private func configureStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+        button.target = self
+        button.action = #selector(handleStatusBarClick(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel("MyBat battery usage")
+    }
+
+    private func configurePopover() {
+        let hostingController = NSHostingController(
+            rootView: PopoverView(
+                viewModel: viewModel,
+                onOpenFullView: { [weak self] in
+                    self?.openFullViewPlaceholder()
+                },
+                onQuit: {
+                    NSApp.terminate(nil)
+                }
+            )
+        )
+        popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+        popover.contentViewController = hostingController
+    }
+
+    @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            togglePopover(from: sender)
+            return
+        }
+        if event.type == .rightMouseUp {
+            popover.performClose(sender)
+            openFullViewPlaceholder()
+        } else {
+            togglePopover(from: sender)
+        }
+    }
+
+    private func togglePopover(from button: NSStatusBarButton) {
+        if popover.isShown {
+            popover.performClose(button)
+        } else {
+            viewModel.refresh(trackPowerlog: !viewModel.currentBattery.externalConnected)
+            updateStatusItemAppearance()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+            scheduleRefreshTimer()
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        scheduleRefreshTimer()
+    }
+
+    private func handleBatteryChange(_ snapshot: BatterySnapshot) {
+        viewModel.refresh(with: snapshot)
+        updateStatusItemAppearance()
+        scheduleRefreshTimer()
+    }
+
+    private func updateStatusItemAppearance() {
+        guard let button = statusItem?.button else { return }
+        let label = viewModel.currentBattery.stateLabel
+        let percent = viewModel.currentBattery.displayPercent
+
+        if label == lastRenderedState && percent == lastRenderedPercent {
+            return
+        }
+
+        lastRenderedState = label
+        lastRenderedPercent = percent
+        button.image = StatusBarImageRenderer.render(label: label, percent: percent)
+        button.toolTip = "MyBat: \(percent)% (\(label.statusDescription))"
+    }
+
+    private func scheduleRefreshTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+
+        guard !isSleeping else { return }
+
+        // Pause Powerlog polling on AC power; IOKit notifications still update BAT/CHG/PLG and peak charge.
+        guard !viewModel.currentBattery.externalConnected else { return }
+
+        let interval: TimeInterval = popover.isShown ? 15.0 : 60.0
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isSleeping else { return }
+                self.viewModel.refresh(trackPowerlog: !self.viewModel.currentBattery.externalConnected)
+                self.updateStatusItemAppearance()
+            }
+        }
+        timer.tolerance = interval * 0.15
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+    }
+
+    private func registerSleepObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(
+            self,
+            selector: #selector(handleWillSleep),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleWillSleep),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleDidWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleDidWake),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleWillSleep() {
+        isSleeping = true
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    @objc private func handleDidWake() {
+        isSleeping = false
+        viewModel.refresh(trackPowerlog: !viewModel.currentBattery.externalConnected)
+        updateStatusItemAppearance()
+        scheduleRefreshTimer()
+    }
+
+    private func openFullViewPlaceholder() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Full View arrives in Phase 4"
+        alert.informativeText = "Right-click detection works. The full window with the <0.5% disclosure toggle, watchlist settings, Reset confirmation, and Launch at Login will be implemented next."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }
