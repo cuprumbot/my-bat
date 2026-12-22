@@ -246,7 +246,12 @@ struct MyBatVerifyMain {
                 historyNewestFirst: history,
                 sinceTimestamp: baseline.timestamp,
                 untilTimestamp: nowTs
-            )
+            ),
+            cumulativeDischargedMah: UsageCalculator.estimateCumulativeDischargedMah(
+                historyNewestFirst: history,
+                sinceTimestamp: baseline.timestamp
+            ),
+            lastRawMah: currentBattery.rawCurrentMah
         )
         let samples = provider.fetchSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
         samples.forEach { session.addSample($0) }
