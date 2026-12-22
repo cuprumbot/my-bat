@@ -259,6 +259,12 @@ struct MyBatVerifyMain {
         checkApprox(breakdownSum, hwSummary.screenAndHardware?.percentOfBattery ?? 0, tolerance: 0.001, "hardware breakdown sums exactly to Screen and Hardware")
         checkApprox(hwSummary.hardwareBreakdown.first { $0.id == "__hw_memory_fabric__" }?.percentOfBattery ?? 0, 1.0, tolerance: 0.01, "pro-rated Memory & Fabric = 1.0%")
         checkApprox(hwSummary.hardwareBreakdown.first { $0.id == "__hw_other__" }?.percentOfBattery ?? 0, 3.4, tolerance: 0.01, "Backlight, USB & Other remainder = 3.4%")
+
+        // 10. Reboot detection resets only when boot session UUID changes (never on sleep)
+        check(!TrackingSession.shouldResetForBoot(savedBootID: "BOOT-1", currentBootID: "BOOT-1"), "same boot ID keeps session across sleep")
+        check(TrackingSession.shouldResetForBoot(savedBootID: "BOOT-1", currentBootID: "BOOT-2"), "different boot ID resets session after restart/shutdown")
+        check(!TrackingSession.shouldResetForBoot(savedBootID: nil, currentBootID: "BOOT-1"), "legacy nil boot ID migrates without wiping session")
+        check(SystemBootID.current() != nil, "kern.bootsessionuuid readable on this Mac")
     }
 
     private static func runLiveProbe() {

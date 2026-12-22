@@ -4,41 +4,52 @@ import MyBatCore
 enum StatusBarImageRenderer {
     static func render(label: BatteryStateLabel, percent: Int) -> NSImage {
         let clamped = max(0, min(100, percent))
-        let topText = label.rawValue
-        let bottomText = "\(clamped)%"
+        let text = "\(clamped)%"
+        let symbolName = stateSymbolName(for: label, percent: clamped)
+        let symbolPointSize: CGFloat = (label == .battery) ? 11.0 : 11.5
 
-        let topFont = NSFont.systemFont(ofSize: 7.5, weight: .regular)
-        let bottomFont = NSFont.monospacedDigitSystemFont(ofSize: 13.0, weight: .regular)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 14.0, weight: .medium)
+        let textSize = NSAttributedString(string: text, attributes: [.font: font]).size()
 
-        let topMeasure = NSAttributedString(string: topText, attributes: [.font: topFont]).size()
-        let bottomMeasure = NSAttributedString(string: bottomText, attributes: [.font: bottomFont]).size()
+        let iconGap: CGFloat = 3.5
+        let sideInset: CGFloat = 2.0
+        let height: CGFloat = 22.0
 
-        let height: CGFloat = 22
-        let sideInset: CGFloat = 1.0
-        let width = ceil(max(topMeasure.width, bottomMeasure.width)) + sideInset * 2
+        let sampleConfig = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .medium)
+        let sampleSymbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(sampleConfig)
+        let iconSize = sampleSymbol?.size ?? NSSize(width: 14, height: 11)
+
+        let width = ceil(sideInset + iconSize.width + iconGap + textSize.width + sideInset)
         let size = NSSize(width: width, height: height)
 
-        // Pre-render crisp 2x white and black bitmaps once per value change.
-        // Selecting the bitmap from NSAppearance.currentDrawing() at draw time follows the actual
-        // menu bar wallpaper (staying white on black wallpaper even in Light Mode), avoids macOS
-        // template double-dimming on unfocused displays, and never mutates button.image in a loop.
+        // Pre-render crisp 2x white and black bitmaps once per value/state change.
+        // Selecting via NSAppearance.currentDrawing() follows the actual menu bar wallpaper
+        // (white over black wallpaper even in Light Mode, black over light wallpaper),
+        // avoids macOS template double-dimming on unfocused displays, and keeps CPU at 0.0%.
         let whiteRep = rasterize(
-            topText: topText,
-            bottomText: bottomText,
-            topFont: topFont,
-            bottomFont: bottomFont,
+            symbolName: symbolName,
+            symbolPointSize: symbolPointSize,
+            iconSize: iconSize,
+            text: text,
+            font: font,
+            textSize: textSize,
             inkColor: .white,
             size: size,
-            sideInset: sideInset
+            sideInset: sideInset,
+            iconGap: iconGap
         )
         let blackRep = rasterize(
-            topText: topText,
-            bottomText: bottomText,
-            topFont: topFont,
-            bottomFont: bottomFont,
+            symbolName: symbolName,
+            symbolPointSize: symbolPointSize,
+            iconSize: iconSize,
+            text: text,
+            font: font,
+            textSize: textSize,
             inkColor: .black,
             size: size,
-            sideInset: sideInset
+            sideInset: sideInset,
+            iconGap: iconGap
         )
 
         let image = NSImage(size: size, flipped: false) { rect in
@@ -51,14 +62,34 @@ enum StatusBarImageRenderer {
         return image
     }
 
+    private static func stateSymbolName(for label: BatteryStateLabel, percent: Int) -> String {
+        switch label {
+        case .charging:
+            return "bolt.fill"
+        case .plugged:
+            return "powerplug.fill"
+        case .battery:
+            switch percent {
+            case 88...100: return "battery.100percent"
+            case 63...87:  return "battery.75percent"
+            case 38...62:  return "battery.50percent"
+            case 13...37:  return "battery.25percent"
+            default:       return "battery.0percent"
+            }
+        }
+    }
+
     private static func rasterize(
-        topText: String,
-        bottomText: String,
-        topFont: NSFont,
-        bottomFont: NSFont,
+        symbolName: String,
+        symbolPointSize: CGFloat,
+        iconSize: NSSize,
+        text: String,
+        font: NSFont,
+        textSize: NSSize,
         inkColor: NSColor,
         size: NSSize,
-        sideInset: CGFloat
+        sideInset: CGFloat,
+        iconGap: CGFloat
     ) -> NSBitmapImageRep? {
         let scale: CGFloat = 2.0
         let pixelWidth = Int(ceil(size.width * scale))
@@ -80,12 +111,13 @@ enum StatusBarImageRenderer {
         }
         rep.size = size
 
-        let topAttr = NSAttributedString(string: topText, attributes: [
-            .font: topFont,
-            .foregroundColor: inkColor
-        ])
-        let bottomAttr = NSAttributedString(string: bottomText, attributes: [
-            .font: bottomFont,
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [inkColor]))
+        let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbolConfig)
+
+        let textAttr = NSAttributedString(string: text, attributes: [
+            .font: font,
             .foregroundColor: inkColor
         ])
 
@@ -93,19 +125,25 @@ enum StatusBarImageRenderer {
         if let context = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.current = context
 
-            let visualGap: CGFloat = 2.0
-            let totalCapHeight = bottomFont.capHeight + visualGap + topFont.capHeight
-            let bottomBaseline = (size.height - totalCapHeight) / 2.0 - 0.5
-            let topBaseline = bottomBaseline + bottomFont.capHeight + visualGap
+            // Center text cap height vertically in the 22pt menu bar, align icon midY to cap center.
+            let textBaseline = (size.height - font.capHeight) / 2.0
+            let capCenterY = textBaseline + font.capHeight / 2.0
 
-            bottomAttr.draw(at: NSPoint(
-                x: sideInset,
-                y: bottomBaseline + bottomFont.descender
-            ))
-            topAttr.draw(at: NSPoint(
-                x: sideInset,
-                y: topBaseline + topFont.descender
-            ))
+            if let symbol {
+                let iconRect = NSRect(
+                    x: sideInset,
+                    y: capCenterY - iconSize.height / 2.0,
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+                symbol.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            }
+
+            let textPoint = NSPoint(
+                x: sideInset + iconSize.width + iconGap,
+                y: textBaseline + font.descender
+            )
+            textAttr.draw(at: textPoint)
         }
         NSGraphicsContext.restoreGraphicsState()
         return rep

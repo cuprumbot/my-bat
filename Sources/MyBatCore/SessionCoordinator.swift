@@ -4,6 +4,7 @@ public final class SessionCoordinator {
     private let batteryMonitor: BatteryMonitor
     private let powerProvider: PowerDataProvider
     private let sessionStore: SessionStore
+    private let currentBootID: String?
     public let metadataCache: AppMetadataCache
 
     public private(set) var session: TrackingSession
@@ -15,12 +16,14 @@ public final class SessionCoordinator {
         batteryMonitor: BatteryMonitor = BatteryMonitor(),
         powerProvider: PowerDataProvider = PowerlogProvider(),
         sessionStore: SessionStore = SessionStore(),
-        metadataCache: AppMetadataCache = AppMetadataCache()
+        metadataCache: AppMetadataCache = AppMetadataCache(),
+        currentBootID: String? = SystemBootID.current()
     ) {
         self.batteryMonitor = batteryMonitor
         self.powerProvider = powerProvider
         self.sessionStore = sessionStore
         self.metadataCache = metadataCache
+        self.currentBootID = currentBootID
 
         let loadedSettings = sessionStore.loadSettings()
         self.settings = loadedSettings
@@ -36,34 +39,50 @@ public final class SessionCoordinator {
         self.latestBattery = snapshot
 
         if var existing = sessionStore.loadSession() {
-            // Migrate legacy session.json that predates cumulativeDischargedMah / lastRawMah.
-            var migrated = false
-            if existing.lastRawMah == nil {
-                if !snapshot.externalConnected && existing.startRawMah > snapshot.rawCurrentMah {
-                    existing.cumulativeDischargedMah = Double(existing.startRawMah - snapshot.rawCurrentMah)
-                }
-                existing.lastRawMah = snapshot.rawCurrentMah
-                migrated = true
-            }
-            // Backfill real EnergyModel rails once if upgrading from a pre-Phase-5 session.json.
-            if existing.lastSeenEnergyModelRowID == 0 {
-                let hwSamples = powerProvider.fetchHardwareSamples(
-                    afterRowID: 0,
-                    sinceTimestamp: existing.startTimestamp
+            if TrackingSession.shouldResetForBoot(savedBootID: existing.bootSessionID, currentBootID: currentBootID) {
+                // Computer was restarted or shut down since last session — start fresh.
+                self.session = Self.freshSession(
+                    at: snapshot,
+                    powerProvider: powerProvider,
+                    bootSessionID: currentBootID
                 )
-                for sample in hwSamples {
-                    existing.addHardwareSample(sample)
+                sessionStore.saveSession(self.session)
+            } else {
+                var migrated = false
+                // Migrate legacy session.json that predates bootSessionID without clearing usage.
+                if existing.bootSessionID == nil, let currentBootID {
+                    existing.bootSessionID = currentBootID
+                    migrated = true
                 }
-                migrated = true
+                // Migrate legacy session.json that predates cumulativeDischargedMah / lastRawMah.
+                if existing.lastRawMah == nil {
+                    if !snapshot.externalConnected && existing.startRawMah > snapshot.rawCurrentMah {
+                        existing.cumulativeDischargedMah = Double(existing.startRawMah - snapshot.rawCurrentMah)
+                    }
+                    existing.lastRawMah = snapshot.rawCurrentMah
+                    migrated = true
+                }
+                // Backfill real EnergyModel rails once if upgrading from a pre-Phase-5 session.json.
+                if existing.lastSeenEnergyModelRowID == 0 {
+                    let hwSamples = powerProvider.fetchHardwareSamples(
+                        afterRowID: 0,
+                        sinceTimestamp: existing.startTimestamp
+                    )
+                    for sample in hwSamples {
+                        existing.addHardwareSample(sample)
+                    }
+                    migrated = true
+                }
+                if migrated {
+                    sessionStore.saveSession(existing)
+                }
+                self.session = existing
             }
-            if migrated {
-                sessionStore.saveSession(existing)
-            }
-            self.session = existing
         } else {
             self.session = Self.bootstrapSession(
                 currentBattery: snapshot,
-                powerProvider: powerProvider
+                powerProvider: powerProvider,
+                bootSessionID: currentBootID
             )
             sessionStore.saveSession(self.session)
         }
@@ -161,10 +180,22 @@ public final class SessionCoordinator {
     }
 
     private func resetSession(at snapshot: BatterySnapshot) {
+        session = Self.freshSession(
+            at: snapshot,
+            powerProvider: powerProvider,
+            bootSessionID: currentBootID
+        )
+    }
+
+    private static func freshSession(
+        at snapshot: BatterySnapshot,
+        powerProvider: PowerDataProvider,
+        bootSessionID: String?
+    ) -> TrackingSession {
         let nowTs = snapshot.timestamp.timeIntervalSince1970
         let currentMaxID = powerProvider.latestRowID()
         let currentMaxHwID = powerProvider.latestHardwareRowID()
-        session = TrackingSession(
+        return TrackingSession(
             startTimestamp: nowTs,
             startRawMah: snapshot.rawCurrentMah,
             startRawMaxMah: snapshot.rawMaxMah,
@@ -177,7 +208,8 @@ public final class SessionCoordinator {
                 ? PlugTrackingState(plugStartPercent: snapshot.rawPercent, plugPeakPercent: snapshot.rawPercent)
                 : nil,
             lastSeenEnergyModelRowID: currentMaxHwID,
-            hardwareEnergy: HardwareEnergyTotals()
+            hardwareEnergy: HardwareEnergyTotals(),
+            bootSessionID: bootSessionID
         )
     }
 
@@ -226,7 +258,8 @@ public final class SessionCoordinator {
 
     private static func bootstrapSession(
         currentBattery: BatterySnapshot,
-        powerProvider: PowerDataProvider
+        powerProvider: PowerDataProvider,
+        bootSessionID: String?
     ) -> TrackingSession {
         let nowTs = currentBattery.timestamp.timeIntervalSince1970
         let history = powerProvider.fetchBatteryHistory(limit: 500)
@@ -254,7 +287,8 @@ public final class SessionCoordinator {
                     historyNewestFirst: history,
                     sinceTimestamp: baseline.timestamp
                 ),
-                lastRawMah: currentBattery.rawCurrentMah
+                lastRawMah: currentBattery.rawCurrentMah,
+                bootSessionID: bootSessionID
             )
             let samples = powerProvider.fetchSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
             for sample in samples {
@@ -268,22 +302,10 @@ public final class SessionCoordinator {
             return session
         }
 
-        return TrackingSession(
-            startTimestamp: nowTs,
-            startRawMah: currentBattery.rawCurrentMah,
-            startRawMaxMah: currentBattery.rawMaxMah,
-            startVoltageMv: currentBattery.voltageMv,
-            startDisplayPercent: currentBattery.displayPercent,
-            lastSeenPowerlogRowID: powerProvider.latestRowID(),
-            lastSeenTimestamp: nowTs,
-            awakeSeconds: 0,
-            plugTracking: currentBattery.externalConnected
-                ? PlugTrackingState(
-                    plugStartPercent: currentBattery.rawPercent,
-                    plugPeakPercent: currentBattery.rawPercent
-                )
-                : nil,
-            lastSeenEnergyModelRowID: powerProvider.latestHardwareRowID()
+        return freshSession(
+            at: currentBattery,
+            powerProvider: powerProvider,
+            bootSessionID: bootSessionID
         )
     }
 }
