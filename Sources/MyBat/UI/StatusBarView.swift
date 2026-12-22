@@ -1,19 +1,6 @@
 import AppKit
 import MyBatCore
 
-final class AppearanceObserverView: NSView {
-    var onAppearanceChange: (() -> Void)?
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        onAppearanceChange?()
-    }
-}
-
 enum StatusBarImageRenderer {
     static func render(
         label: BatteryStateLabel,
@@ -49,29 +36,49 @@ enum StatusBarImageRenderer {
         let height: CGFloat = 22
         let sideInset: CGFloat = 1.0
         let width = ceil(max(topSize.width, bottomSize.width)) + sideInset * 2
-        let size = NSSize(width: width, height: height)
+        let scale: CGFloat = 2.0
+        let pixelWidth = Int(ceil(width * scale))
+        let pixelHeight = Int(ceil(height * scale))
 
-        let image = NSImage(size: size, flipped: false) { _ in
-            // Match Stats vertical geometry (measured at 2x Retina):
-            // bottom ~18-19px cap height, 2pt gap, top ~10-11px cap height, flush-left aligned.
+        // Pre-rasterize into a crisp 2x bitmap so CoreText never re-runs during status bar repaints.
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return NSImage(size: NSSize(width: width, height: height))
+        }
+        rep.size = NSSize(width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = context
+
             let visualGap: CGFloat = 2.0
             let totalCapHeight = bottomFont.capHeight + visualGap + topFont.capHeight
             let bottomBaseline = (height - totalCapHeight) / 2.0 - 0.5
             let topBaseline = bottomBaseline + bottomFont.capHeight + visualGap
 
-            let bottomPoint = NSPoint(
+            bottomAttr.draw(at: NSPoint(
                 x: sideInset,
                 y: bottomBaseline + bottomFont.descender
-            )
-            let topPoint = NSPoint(
+            ))
+            topAttr.draw(at: NSPoint(
                 x: sideInset,
                 y: topBaseline + topFont.descender
-            )
-
-            bottomAttr.draw(at: bottomPoint)
-            topAttr.draw(at: topPoint)
-            return true
+            ))
         }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: NSSize(width: width, height: height))
+        image.addRepresentation(rep)
         image.isTemplate = false
         return image
     }

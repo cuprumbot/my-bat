@@ -15,7 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var lastRenderedState: BatteryStateLabel?
     private var lastRenderedPercent: Int?
     private var lastRenderedDarkMode: Bool?
-    private var appearanceObserverView: AppearanceObserverView?
     private var refreshTimer: Timer?
     private var isSleeping = false
 
@@ -38,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         batteryMonitor.startMonitoring()
 
+        registerThemeObserver()
         registerSleepObservers()
         scheduleRefreshTimer()
     }
@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         refreshTimer?.invalidate()
         batteryMonitor?.stopMonitoring()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     private func configureStatusItem() {
@@ -56,16 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.imagePosition = .imageOnly
         button.setAccessibilityLabel("MyBat battery usage")
-
-        let observer = AppearanceObserverView(frame: button.bounds)
-        observer.autoresizingMask = [.width, .height]
-        observer.onAppearanceChange = { [weak self] in
-            Task { @MainActor in
-                self?.updateStatusItemAppearance(force: true)
-            }
-        }
-        button.addSubview(observer)
-        appearanceObserverView = observer
     }
 
     private func configurePopover() {
@@ -123,14 +114,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         scheduleRefreshTimer()
     }
 
-    private func updateStatusItemAppearance(force: Bool = false) {
+    private func isSystemDarkMode() -> Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    private func registerThemeObserver() {
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleThemeChanged),
+            name: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil
+        )
+    }
+
+    @objc private func handleThemeChanged() {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateStatusItemAppearance()
+        }
+    }
+
+    private func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let label = viewModel.currentBattery.stateLabel
         let percent = viewModel.currentBattery.displayPercent
-        let isDarkMenuBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let isDarkMenuBar = isSystemDarkMode()
 
-        if !force,
-           label == lastRenderedState,
+        if label == lastRenderedState,
            percent == lastRenderedPercent,
            isDarkMenuBar == lastRenderedDarkMode {
             return
@@ -230,8 +239,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             )
             let window = NSWindow(contentViewController: hosting)
             window.title = "MyBat"
-            window.setContentSize(NSSize(width: 560, height: 520))
-            window.minSize = NSSize(width: 460, height: 380)
+            window.setContentSize(NSSize(width: 760, height: 660))
+            window.minSize = NSSize(width: 620, height: 480)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.isReleasedWhenClosed = false
             window.delegate = self

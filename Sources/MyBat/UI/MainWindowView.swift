@@ -29,15 +29,15 @@ struct MainWindowView: View {
 
         VStack(spacing: 0) {
             headerBar
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .padding(.horizontal, 26)
+                .padding(.top, 22)
+                .padding(.bottom, 18)
 
             Divider()
 
             columnHeader
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 11)
 
             Divider()
 
@@ -69,8 +69,8 @@ struct MainWindowView: View {
                         if summary.macOSSystem != nil || summary.screenAndHardware != nil {
                             if !visibleApps.isEmpty || !hiddenApps.isEmpty {
                                 Divider()
-                                    .padding(.vertical, 6)
-                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 26)
                             }
                             if let system = summary.macOSSystem {
                                 usageRow(system, maxBarPercent: maxBarPercent, isMuted: true)
@@ -84,10 +84,10 @@ struct MainWindowView: View {
                         }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
             }
         }
-        .frame(minWidth: 460, minHeight: 380)
+        .frame(minWidth: 620, minHeight: 480)
         .confirmationDialog(
             "Reset battery usage?",
             isPresented: $uiState.showResetConfirmation,
@@ -107,39 +107,41 @@ struct MainWindowView: View {
     }
 
     private var headerBar: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("\(summary.currentBattery.displayPercent)%")
-                        .font(.system(size: 28, weight: .semibold))
+                        .font(.system(size: 42, weight: .semibold))
                         .monospacedDigit()
                     Text(summary.currentBattery.stateLabel.statusDescription)
-                        .font(.subheadline)
+                        .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
 
                 Text(summarySubtitle)
-                    .font(.subheadline)
+                    .font(.system(size: 17))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
 
             Spacer()
 
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Button {
                     uiState.showResetConfirmation = true
                 } label: {
                     Label("Reset", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 16))
                 }
-                .controlSize(.regular)
+                .controlSize(.large)
 
                 Button {
                     uiState.showSettingsSheet = true
                 } label: {
                     Image(systemName: "gearshape")
+                        .font(.system(size: 17))
                 }
-                .controlSize(.regular)
+                .controlSize(.large)
                 .help("Settings")
                 .accessibilityLabel("Settings")
             }
@@ -147,9 +149,9 @@ struct MainWindowView: View {
     }
 
     private var columnHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             Text("App")
-                .font(.caption.weight(.medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.secondary)
 
             Spacer()
@@ -157,46 +159,46 @@ struct MainWindowView: View {
             Button {
                 uiState.sortColumn = .used
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("Used")
                     if uiState.sortColumn == .used {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
                 }
-                .font(.caption.weight(.medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(uiState.sortColumn == .used ? .primary : .secondary)
             }
             .buttonStyle(.plain)
-            .frame(width: 60, alignment: .trailing)
+            .frame(width: 88, alignment: .trailing)
 
             Button {
                 uiState.sortColumn = .rate
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("Rate")
                     if uiState.sortColumn == .rate {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
                 }
-                .font(.caption.weight(.medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(uiState.sortColumn == .rate ? .primary : .secondary)
             }
             .buttonStyle(.plain)
-            .frame(width: 68, alignment: .trailing)
+            .frame(width: 102, alignment: .trailing)
         }
     }
 
     private func usageRow(_ item: AppUsage, maxBarPercent: Double, isMuted: Bool) -> some View {
         let ratio = maxBarPercent > 0 ? min(1, max(0, item.percentOfBattery / maxBarPercent)) : 0
 
-        return HStack(spacing: 12) {
+        return HStack(spacing: 16) {
             rowIcon(for: item)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(item.displayName)
-                    .font(.system(size: 13))
+                    .font(.system(size: 19))
                     .foregroundStyle(isMuted ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -208,27 +210,27 @@ struct MainWindowView: View {
                         if ratio > 0 {
                             Capsule()
                                 .fill(isMuted ? Color.secondary.opacity(0.45) : Color.accentColor.opacity(0.75))
-                                .frame(width: max(2, proxy.size.width * ratio))
+                                .frame(width: max(3, proxy.size.width * ratio))
                         }
                     }
                 }
-                .frame(height: 3.5)
+                .frame(height: 5.5)
             }
 
             Text(UsageFormatting.percent(item.percentOfBattery))
-                .font(.system(size: 13, weight: isMuted ? .regular : .medium))
+                .font(.system(size: 19, weight: isMuted ? .regular : .medium))
                 .foregroundStyle(isMuted ? .secondary : .primary)
                 .monospacedDigit()
-                .frame(width: 60, alignment: .trailing)
+                .frame(width: 88, alignment: .trailing)
 
             Text(UsageFormatting.rate(item.percentPerHour))
-                .font(.system(size: 12))
+                .font(.system(size: 17))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .frame(width: 68, alignment: .trailing)
+                .frame(width: 102, alignment: .trailing)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 26)
+        .padding(.vertical, 12)
     }
 
     @ViewBuilder
@@ -239,23 +241,23 @@ struct MainWindowView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 30, height: 30)
             } else {
                 Image(systemName: "app")
-                    .font(.system(size: 14))
+                    .font(.system(size: 20))
                     .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 30, height: 30)
             }
         case .macOSSystem:
             Image(systemName: "gearshape")
-                .font(.system(size: 14))
+                .font(.system(size: 20))
                 .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
+                .frame(width: 30, height: 30)
         case .screenAndHardware:
             Image(systemName: "display")
-                .font(.system(size: 14))
+                .font(.system(size: 20))
                 .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
+                .frame(width: 30, height: 30)
         }
     }
 
@@ -270,36 +272,36 @@ struct MainWindowView: View {
                 uiState.showSmallSpenders.toggle()
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Image(systemName: uiState.showSmallSpenders ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 12)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 16)
                 Text(label)
-                    .font(.system(size: 12))
+                    .font(.system(size: 17))
                 Spacer()
             }
             .foregroundStyle(.secondary)
             .contentShape(Rectangle())
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 12)
         }
         .buttonStyle(.plain)
     }
 
     private var emptyState: some View {
         Text("No battery drain yet. Usage will appear as apps consume power on battery.")
-            .font(.subheadline)
+            .font(.system(size: 18))
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 36)
-            .padding(.vertical, 64)
+            .padding(.horizontal, 48)
+            .padding(.vertical, 80)
             .frame(maxWidth: .infinity)
     }
 
     private var rowDivider: some View {
         Divider()
-            .padding(.leading, 52)
-            .padding(.trailing, 20)
+            .padding(.leading, 72)
+            .padding(.trailing, 26)
     }
 
     private var summarySubtitle: String {

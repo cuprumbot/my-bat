@@ -21,30 +21,32 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Settings")
-                    .font(.headline)
+                    .font(.system(size: 20, weight: .semibold))
                 Spacer()
                 Button("Done") {
                     dismiss()
                 }
+                .font(.system(size: 16))
+                .controlSize(.large)
                 .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
 
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 26) {
                     watchlistSection
                     Divider()
                     thresholdSection
                     Divider()
                     startupSection
                 }
-                .padding(18)
+                .padding(24)
             }
         }
-        .frame(width: 420, height: 460)
+        .frame(width: 560, height: 600)
         .onAppear {
             uiState.availableApps = viewModel.availableAppsToAdd()
             uiState.launchAtLogin = LoginItemManager.isEnabled
@@ -52,10 +54,10 @@ struct SettingsView: View {
     }
 
     private var watchlistSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Always Show If Used")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 18, weight: .semibold))
                 Spacer()
                 Menu {
                     ForEach(uiState.availableApps) { app in
@@ -72,44 +74,45 @@ struct SettingsView: View {
                     }
                 } label: {
                     Label("Add App", systemImage: "plus")
+                        .font(.system(size: 16))
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
             }
 
             Text("Apps listed here bypass the small-spender threshold in the full view whenever they consume energy in the current session.")
-                .font(.caption)
+                .font(.system(size: 15))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 0) {
                 if viewModel.settings.watchlistBundleIds.isEmpty {
                     Text("No apps configured.")
-                        .font(.subheadline)
+                        .font(.system(size: 17))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 14)
                 } else {
                     ForEach(Array(viewModel.settings.watchlistBundleIds.enumerated()), id: \.element) { index, bundleId in
                         if index > 0 {
                             Divider()
                         }
-                        HStack(spacing: 8) {
+                        HStack(spacing: 12) {
                             if let icon = viewModel.icon(forBundleId: bundleId) {
                                 Image(nsImage: icon)
                                     .resizable()
                                     .interpolation(.high)
-                                    .frame(width: 16, height: 16)
+                                    .frame(width: 24, height: 24)
                             } else {
                                 Image(systemName: "app")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 16))
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 16, height: 16)
+                                    .frame(width: 24, height: 24)
                             }
 
                             Text(viewModel.displayName(forBundleId: bundleId))
-                                .font(.system(size: 13))
+                                .font(.system(size: 18))
                                 .lineLimit(1)
 
                             Spacer()
@@ -119,21 +122,21 @@ struct SettingsView: View {
                                 uiState.availableApps = viewModel.availableAppsToAdd()
                             } label: {
                                 Image(systemName: "minus.circle")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: 18))
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                             .help("Remove from always-show list")
                         }
-                        .padding(.vertical, 7)
-                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 14)
                     }
                 }
             }
             .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
             )
         }
@@ -141,15 +144,15 @@ struct SettingsView: View {
 
     private var thresholdSection: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Hide Small Spenders")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 18, weight: .semibold))
                 Text("Collapse non-listed apps below this usage in the full view.")
-                    .font(.caption)
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 16)
 
             Picker("Hide below", selection: Binding(
                 get: { viewModel.settings.hideThresholdPercent },
@@ -160,12 +163,13 @@ struct SettingsView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 86)
+            .controlSize(.large)
+            .frame(width: 112)
         }
     }
 
     private var startupSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Toggle("Launch at Login", isOn: Binding(
                 get: { uiState.launchAtLogin },
                 set: { newValue in
@@ -179,22 +183,23 @@ struct SettingsView: View {
                     }
                 }
             ))
-            .font(.subheadline.weight(.semibold))
+            .font(.system(size: 18, weight: .semibold))
+            .controlSize(.large)
             .disabled(!LoginItemManager.isInstalledInApplications)
 
             if !LoginItemManager.isInstalledInApplications {
                 Text("Move MyBat.app to /Applications to enable Launch at Login.")
-                    .font(.caption)
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
             } else if LoginItemManager.requiresApproval {
                 Text("Approve MyBat in System Settings → General → Login Items.")
-                    .font(.caption)
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
             }
 
             if let loginError = uiState.loginError {
                 Text(loginError)
-                    .font(.caption)
+                    .font(.system(size: 15))
                     .foregroundStyle(.red)
             }
         }
