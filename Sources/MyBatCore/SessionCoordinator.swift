@@ -37,11 +37,26 @@ public final class SessionCoordinator {
 
         if var existing = sessionStore.loadSession() {
             // Migrate legacy session.json that predates cumulativeDischargedMah / lastRawMah.
+            var migrated = false
             if existing.lastRawMah == nil {
                 if !snapshot.externalConnected && existing.startRawMah > snapshot.rawCurrentMah {
                     existing.cumulativeDischargedMah = Double(existing.startRawMah - snapshot.rawCurrentMah)
                 }
                 existing.lastRawMah = snapshot.rawCurrentMah
+                migrated = true
+            }
+            // Backfill real EnergyModel rails once if upgrading from a pre-Phase-5 session.json.
+            if existing.lastSeenEnergyModelRowID == 0 {
+                let hwSamples = powerProvider.fetchHardwareSamples(
+                    afterRowID: 0,
+                    sinceTimestamp: existing.startTimestamp
+                )
+                for sample in hwSamples {
+                    existing.addHardwareSample(sample)
+                }
+                migrated = true
+            }
+            if migrated {
                 sessionStore.saveSession(existing)
             }
             self.session = existing
@@ -148,6 +163,7 @@ public final class SessionCoordinator {
     private func resetSession(at snapshot: BatterySnapshot) {
         let nowTs = snapshot.timestamp.timeIntervalSince1970
         let currentMaxID = powerProvider.latestRowID()
+        let currentMaxHwID = powerProvider.latestHardwareRowID()
         session = TrackingSession(
             startTimestamp: nowTs,
             startRawMah: snapshot.rawCurrentMah,
@@ -159,7 +175,9 @@ public final class SessionCoordinator {
             awakeSeconds: 0,
             plugTracking: snapshot.externalConnected
                 ? PlugTrackingState(plugStartPercent: snapshot.rawPercent, plugPeakPercent: snapshot.rawPercent)
-                : nil
+                : nil,
+            lastSeenEnergyModelRowID: currentMaxHwID,
+            hardwareEnergy: HardwareEnergyTotals()
         )
     }
 
@@ -175,15 +193,34 @@ public final class SessionCoordinator {
             for sample in samples where sample.endTimestamp > session.startTimestamp {
                 session.addSample(sample)
             }
-            return
+        } else {
+            let samples = powerProvider.fetchSamples(
+                afterRowID: session.lastSeenPowerlogRowID,
+                sinceTimestamp: session.startTimestamp
+            )
+            for sample in samples where sample.endTimestamp > session.startTimestamp {
+                session.addSample(sample)
+            }
         }
 
-        let samples = powerProvider.fetchSamples(
-            afterRowID: session.lastSeenPowerlogRowID,
-            sinceTimestamp: session.startTimestamp
-        )
-        for sample in samples where sample.endTimestamp > session.startTimestamp {
-            session.addSample(sample)
+        let currentMaxHwID = powerProvider.latestHardwareRowID()
+        if currentMaxHwID > 0 && currentMaxHwID < session.lastSeenEnergyModelRowID {
+            session.lastSeenEnergyModelRowID = 0
+            let hwSamples = powerProvider.fetchHardwareSamples(
+                afterRowID: 0,
+                sinceTimestamp: session.lastSeenTimestamp
+            )
+            for sample in hwSamples {
+                session.addHardwareSample(sample)
+            }
+        } else {
+            let hwSamples = powerProvider.fetchHardwareSamples(
+                afterRowID: session.lastSeenEnergyModelRowID,
+                sinceTimestamp: session.startTimestamp
+            )
+            for sample in hwSamples {
+                session.addHardwareSample(sample)
+            }
         }
     }
 
@@ -223,6 +260,10 @@ public final class SessionCoordinator {
             for sample in samples {
                 session.addSample(sample)
             }
+            let hwSamples = powerProvider.fetchHardwareSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
+            for sample in hwSamples {
+                session.addHardwareSample(sample)
+            }
             session.lastBatteryTimestamp = nowTs
             return session
         }
@@ -241,7 +282,8 @@ public final class SessionCoordinator {
                     plugStartPercent: currentBattery.rawPercent,
                     plugPeakPercent: currentBattery.rawPercent
                 )
-                : nil
+                : nil,
+            lastSeenEnergyModelRowID: powerProvider.latestHardwareRowID()
         )
     }
 }

@@ -158,6 +158,101 @@ public final class PowerlogProvider: PowerDataProvider {
         return points
     }
 
+    public func latestHardwareRowID() -> Int64 {
+        guard let db = openReadOnly() else { return 0 }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT COALESCE(MAX(ID), 0) FROM PLIOReportAgent_EventBackward_EnergyModel;"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            return 0
+        }
+        defer { sqlite3_finalize(statement) }
+
+        if sqlite3_step(statement) == SQLITE_ROW {
+            return sqlite3_column_int64(statement, 0)
+        }
+        return 0
+    }
+
+    public func fetchHardwareSamples(afterRowID: Int64, sinceTimestamp: TimeInterval) -> [HardwareEnergySample] {
+        guard let db = openReadOnly() else { return [] }
+        defer { sqlite3_close(db) }
+
+        let useRowID = afterRowID > 0
+        let sql: String
+        if useRowID {
+            sql = """
+                SELECT ID, timestamp, SampleTime,
+                       DRAM, AMCC, DCS,
+                       GPU, "GPU Energy",
+                       DISP, DISPEXT,
+                       AVE, ISP, ANE
+                FROM PLIOReportAgent_EventBackward_EnergyModel
+                WHERE ID > ? AND timestamp > ?
+                ORDER BY ID ASC;
+                """
+        } else {
+            sql = """
+                SELECT ID, timestamp, SampleTime,
+                       DRAM, AMCC, DCS,
+                       GPU, "GPU Energy",
+                       DISP, DISPEXT,
+                       AVE, ISP, ANE
+                FROM PLIOReportAgent_EventBackward_EnergyModel
+                WHERE timestamp > ?
+                ORDER BY ID ASC;
+                """
+        }
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+
+        if useRowID {
+            sqlite3_bind_int64(statement, 1, afterRowID)
+            sqlite3_bind_double(statement, 2, sinceTimestamp)
+        } else {
+            sqlite3_bind_double(statement, 1, sinceTimestamp)
+        }
+
+        var results: [HardwareEnergySample] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let id = sqlite3_column_int64(statement, 0)
+            let endTs = sqlite3_column_double(statement, 1)
+            let sampleTime = sqlite3_column_double(statement, 2)
+            let dram = sqlite3_column_double(statement, 3)
+            let amcc = sqlite3_column_double(statement, 4)
+            let dcs = sqlite3_column_double(statement, 5)
+            let gpuTotal = sqlite3_column_double(statement, 6)
+            let gpuAttributed = sqlite3_column_double(statement, 7)
+            let disp = sqlite3_column_double(statement, 8)
+            let dispExt = sqlite3_column_double(statement, 9)
+            let ave = sqlite3_column_double(statement, 10)
+            let isp = sqlite3_column_double(statement, 11)
+            let ane = sqlite3_column_double(statement, 12)
+
+            // EnergyModel columns are stored in millijoules (mJ).
+            let memoryFabricJ = max(0, dram + amcc + dcs) / 1000.0
+            let gpuOverheadJ = max(0, gpuTotal - gpuAttributed) / 1000.0
+            let displayEnginesJ = max(0, disp + dispExt) / 1000.0
+            let mediaNeuralJ = max(0, ave + isp + ane) / 1000.0
+
+            results.append(HardwareEnergySample(
+                id: id,
+                endTimestamp: endTs,
+                sampleTimeSeconds: sampleTime,
+                memoryFabricJoules: memoryFabricJ,
+                gpuOverheadJoules: gpuOverheadJ,
+                displayEnginesJoules: displayEnginesJ,
+                mediaNeuralJoules: mediaNeuralJ
+            ))
+        }
+        return results
+    }
+
     private func openReadOnly() -> OpaquePointer? {
         guard FileManager.default.isReadableFile(atPath: databasePath) else {
             return nil

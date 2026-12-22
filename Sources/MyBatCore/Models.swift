@@ -143,6 +143,91 @@ public struct AccumulatedCoalition: Codable, Equatable, Sendable {
     }
 }
 
+public struct HardwareEnergySample: Equatable, Sendable {
+    public let id: Int64
+    public let endTimestamp: TimeInterval
+    public let sampleTimeSeconds: Double
+    public let memoryFabricJoules: Double
+    public let gpuOverheadJoules: Double
+    public let displayEnginesJoules: Double
+    public let mediaNeuralJoules: Double
+
+    public init(
+        id: Int64,
+        endTimestamp: TimeInterval,
+        sampleTimeSeconds: Double,
+        memoryFabricJoules: Double,
+        gpuOverheadJoules: Double,
+        displayEnginesJoules: Double,
+        mediaNeuralJoules: Double
+    ) {
+        self.id = id
+        self.endTimestamp = endTimestamp
+        self.sampleTimeSeconds = sampleTimeSeconds
+        self.memoryFabricJoules = memoryFabricJoules
+        self.gpuOverheadJoules = gpuOverheadJoules
+        self.displayEnginesJoules = displayEnginesJoules
+        self.mediaNeuralJoules = mediaNeuralJoules
+    }
+}
+
+public struct HardwareEnergyTotals: Codable, Equatable, Sendable {
+    public var memoryFabricJoules: Double
+    public var gpuOverheadJoules: Double
+    public var displayEnginesJoules: Double
+    public var mediaNeuralJoules: Double
+
+    public init(
+        memoryFabricJoules: Double = 0,
+        gpuOverheadJoules: Double = 0,
+        displayEnginesJoules: Double = 0,
+        mediaNeuralJoules: Double = 0
+    ) {
+        self.memoryFabricJoules = memoryFabricJoules
+        self.gpuOverheadJoules = gpuOverheadJoules
+        self.displayEnginesJoules = displayEnginesJoules
+        self.mediaNeuralJoules = mediaNeuralJoules
+    }
+
+    public mutating func add(_ sample: HardwareEnergySample, sessionStart: TimeInterval) {
+        let intervalStart = sample.endTimestamp - sample.sampleTimeSeconds
+        guard sample.endTimestamp > sessionStart, sample.sampleTimeSeconds > 0 else { return }
+        let overlap = max(0, sample.endTimestamp - max(intervalStart, sessionStart))
+        let ratio = min(1.0, overlap / sample.sampleTimeSeconds)
+        guard ratio > 0 else { return }
+
+        memoryFabricJoules += max(0, sample.memoryFabricJoules) * ratio
+        gpuOverheadJoules += max(0, sample.gpuOverheadJoules) * ratio
+        displayEnginesJoules += max(0, sample.displayEnginesJoules) * ratio
+        mediaNeuralJoules += max(0, sample.mediaNeuralJoules) * ratio
+    }
+}
+
+public struct HardwareSubItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let symbolName: String
+    public let percentOfBattery: Double
+    public let percentPerHour: Double?
+    public let isMeasured: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        symbolName: String,
+        percentOfBattery: Double,
+        percentPerHour: Double?,
+        isMeasured: Bool
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.symbolName = symbolName
+        self.percentOfBattery = percentOfBattery
+        self.percentPerHour = percentPerHour
+        self.isMeasured = isMeasured
+    }
+}
+
 public struct PlugTrackingState: Codable, Equatable, Sendable {
     public var plugStartPercent: Double
     public var plugPeakPercent: Double
@@ -169,6 +254,8 @@ public struct TrackingSession: Codable, Equatable, Sendable {
     public var plugTracking: PlugTrackingState?
     public var cumulativeDischargedMah: Double
     public var lastRawMah: Int?
+    public var lastSeenEnergyModelRowID: Int64
+    public var hardwareEnergy: HardwareEnergyTotals
 
     public init(
         startTimestamp: TimeInterval,
@@ -181,7 +268,9 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         awakeSeconds: Double = 0,
         plugTracking: PlugTrackingState? = nil,
         cumulativeDischargedMah: Double = 0,
-        lastRawMah: Int? = nil
+        lastRawMah: Int? = nil,
+        lastSeenEnergyModelRowID: Int64 = 0,
+        hardwareEnergy: HardwareEnergyTotals = HardwareEnergyTotals()
     ) {
         self.startTimestamp = startTimestamp
         self.startRawMah = startRawMah
@@ -198,6 +287,8 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         self.plugTracking = plugTracking
         self.cumulativeDischargedMah = cumulativeDischargedMah
         self.lastRawMah = lastRawMah ?? startRawMah
+        self.lastSeenEnergyModelRowID = lastSeenEnergyModelRowID
+        self.hardwareEnergy = hardwareEnergy
     }
 
     public init(from decoder: Decoder) throws {
@@ -217,6 +308,15 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         plugTracking = try container.decodeIfPresent(PlugTrackingState.self, forKey: .plugTracking)
         cumulativeDischargedMah = try container.decodeIfPresent(Double.self, forKey: .cumulativeDischargedMah) ?? 0
         lastRawMah = try container.decodeIfPresent(Int.self, forKey: .lastRawMah)
+        lastSeenEnergyModelRowID = try container.decodeIfPresent(Int64.self, forKey: .lastSeenEnergyModelRowID) ?? 0
+        hardwareEnergy = try container.decodeIfPresent(HardwareEnergyTotals.self, forKey: .hardwareEnergy) ?? HardwareEnergyTotals()
+    }
+
+    public mutating func addHardwareSample(_ sample: HardwareEnergySample) {
+        hardwareEnergy.add(sample, sessionStart: startTimestamp)
+        if sample.id > lastSeenEnergyModelRowID {
+            lastSeenEnergyModelRowID = sample.id
+        }
     }
 
     /// Updates cumulative discharge safely across small top-ups and fuel-gauge jitter.
@@ -347,6 +447,7 @@ public struct UsageSummary: Equatable, Sendable {
     public let allApps: [AppUsage]
     public let macOSSystem: AppUsage?
     public let screenAndHardware: AppUsage?
+    public let hardwareBreakdown: [HardwareSubItem]
     public let dataSourceName: String
 
     public init(
@@ -358,6 +459,7 @@ public struct UsageSummary: Equatable, Sendable {
         allApps: [AppUsage],
         macOSSystem: AppUsage?,
         screenAndHardware: AppUsage?,
+        hardwareBreakdown: [HardwareSubItem] = [],
         dataSourceName: String
     ) {
         self.sessionStart = sessionStart
@@ -368,6 +470,7 @@ public struct UsageSummary: Equatable, Sendable {
         self.allApps = allApps
         self.macOSSystem = macOSSystem
         self.screenAndHardware = screenAndHardware
+        self.hardwareBreakdown = hardwareBreakdown
         self.dataSourceName = dataSourceName
     }
 }

@@ -1,6 +1,6 @@
 # MyBat — Battery Tracker for MacBook Air M4: Feasibility & Implementation Plan
 
-> Status: **Approved — ready to implement** — all design decisions confirmed; technical scaling note for `time_nonempty` verified empirically.
+> Status: **Phases 1–5 implemented** — local release bundle built at `build/MyBat.app` (ready to move to `/Applications` after final user testing).
 
 ---
 

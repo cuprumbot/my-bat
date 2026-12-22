@@ -33,4 +33,15 @@ public protocol PowerDataProvider: AnyObject {
 
     /// Returns recent battery history points ordered newest-first.
     func fetchBatteryHistory(limit: Int) -> [BatteryHistoryPoint]
+
+    /// Fetch measured SoC hardware rail energy samples strictly after `afterRowID`.
+    func fetchHardwareSamples(afterRowID: Int64, sinceTimestamp: TimeInterval) -> [HardwareEnergySample]
+
+    /// Returns the maximum row ID currently present in the hardware energy table.
+    func latestHardwareRowID() -> Int64
+}
+
+public extension PowerDataProvider {
+    func fetchHardwareSamples(afterRowID: Int64, sinceTimestamp: TimeInterval) -> [HardwareEnergySample] { [] }
+    func latestHardwareRowID() -> Int64 { 0 }
 }

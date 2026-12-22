@@ -10,6 +10,7 @@ enum UsageSortColumn {
 final class MainWindowUIState: ObservableObject {
     @Published var sortColumn: UsageSortColumn = .used
     @Published var showSmallSpenders = false
+    @Published var showHardwareBreakdown = false
     @Published var showResetConfirmation = false
     @Published var showSettingsSheet = false
 }
@@ -79,7 +80,7 @@ struct MainWindowView: View {
                                 if summary.macOSSystem != nil {
                                     rowDivider
                                 }
-                                usageRow(hardware, maxBarPercent: maxBarPercent, isMuted: true)
+                                screenAndHardwareSection(hardware, maxBarPercent: maxBarPercent)
                             }
                         }
                     }
@@ -96,6 +97,7 @@ struct MainWindowView: View {
             Button("Reset", role: .destructive) {
                 viewModel.resetNow()
                 uiState.showSmallSpenders = false
+                uiState.showHardwareBreakdown = false
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -259,6 +261,131 @@ struct MainWindowView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 30, height: 30)
         }
+    }
+
+    @ViewBuilder
+    private func screenAndHardwareSection(_ hardware: AppUsage, maxBarPercent: Double) -> some View {
+        let items = summary.hardwareBreakdown
+        if items.isEmpty {
+            usageRow(hardware, maxBarPercent: maxBarPercent, isMuted: true)
+        } else {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    uiState.showHardwareBreakdown.toggle()
+                }
+            } label: {
+                hardwareHeaderRow(hardware, maxBarPercent: maxBarPercent)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if uiState.showHardwareBreakdown {
+                ForEach(items) { item in
+                    Divider()
+                        .padding(.leading, 94)
+                        .padding(.trailing, 26)
+                    hardwareSubRow(item, maxBarPercent: max(hardware.percentOfBattery, 0.1))
+                }
+            }
+        }
+    }
+
+    private func hardwareHeaderRow(_ item: AppUsage, maxBarPercent: Double) -> some View {
+        let ratio = maxBarPercent > 0 ? min(1, max(0, item.percentOfBattery / maxBarPercent)) : 0
+
+        return HStack(spacing: 16) {
+            Image(systemName: "display")
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(item.displayName)
+                        .font(.system(size: 19))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: uiState.showHardwareBreakdown ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.35))
+                        if ratio > 0 {
+                            Capsule()
+                                .fill(Color.secondary.opacity(0.45))
+                                .frame(width: max(3, proxy.size.width * ratio))
+                        }
+                    }
+                }
+                .frame(height: 5.5)
+            }
+
+            Text(UsageFormatting.percent(item.percentOfBattery))
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 88, alignment: .trailing)
+
+            Text(UsageFormatting.rate(item.percentPerHour))
+                .font(.system(size: 17))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 102, alignment: .trailing)
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 12)
+    }
+
+    private func hardwareSubRow(_ item: HardwareSubItem, maxBarPercent: Double) -> some View {
+        let ratio = maxBarPercent > 0 ? min(1, max(0, item.percentOfBattery / maxBarPercent)) : 0
+
+        return HStack(spacing: 12) {
+            Image(systemName: item.symbolName)
+                .font(.system(size: 15))
+                .foregroundStyle(.tertiary)
+                .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.displayName)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.28))
+                        if ratio > 0 {
+                            Capsule()
+                                .fill(item.isMeasured ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.30))
+                                .frame(width: max(2, proxy.size.width * ratio))
+                        }
+                    }
+                }
+                .frame(height: 4)
+            }
+
+            Text(UsageFormatting.percent(item.percentOfBattery))
+                .font(.system(size: 16))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 88, alignment: .trailing)
+
+            Text(UsageFormatting.rate(item.percentPerHour))
+                .font(.system(size: 15))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .frame(width: 102, alignment: .trailing)
+        }
+        .padding(.leading, 60)
+        .padding(.trailing, 26)
+        .padding(.vertical, 9)
     }
 
     private func smallSpendersToggle(count: Int) -> some View {

@@ -238,6 +238,14 @@ public enum UsageCalculator {
             percentPerHour: residualRate
         ) : nil
 
+        let hardwareBreakdown = buildHardwareBreakdown(
+            hardware: session.hardwareEnergy,
+            residualPct: residualPct,
+            packJoules: packJoules,
+            awakeSeconds: sessionAwakeSeconds,
+            minRateSeconds: minRateSeconds
+        )
+
         return UsageSummary(
             sessionStart: Date(timeIntervalSince1970: session.startTimestamp),
             elapsedSessionSeconds: sessionAwakeSeconds,
@@ -247,8 +255,80 @@ public enum UsageCalculator {
             allApps: appEntries,
             macOSSystem: macOSSystem,
             screenAndHardware: screenAndHardware,
+            hardwareBreakdown: hardwareBreakdown,
             dataSourceName: dataSourceName
         )
+    }
+
+    private static func buildHardwareBreakdown(
+        hardware: HardwareEnergyTotals,
+        residualPct: Double,
+        packJoules: Double,
+        awakeSeconds: Double,
+        minRateSeconds: Double
+    ) -> [HardwareSubItem] {
+        guard residualPct > 0.0001, packJoules > 0 else { return [] }
+        let awakeHours = awakeSeconds / 3600.0
+        func makeRate(_ pct: Double) -> Double? {
+            guard awakeSeconds >= minRateSeconds, awakeHours > 0 else { return nil }
+            return pct / awakeHours
+        }
+
+        let measuredDefs: [(id: String, name: String, symbol: String, joules: Double)] = [
+            ("__hw_memory_fabric__", "Memory & Fabric", "memorychip", hardware.memoryFabricJoules),
+            ("__hw_gpu_overhead__", "Unattributed GPU Overhead", "cube", hardware.gpuOverheadJoules),
+            ("__hw_display_engines__", "Display Engines", "display.2", hardware.displayEnginesJoules),
+            ("__hw_media_neural__", "Media & Neural Engines", "film", hardware.mediaNeuralJoules)
+        ]
+
+        var items: [HardwareSubItem] = []
+        var measuredPctTotal = 0.0
+
+        for def in measuredDefs where def.joules > 0 {
+            let pct = def.joules / packJoules * 100.0
+            if pct > 0.0001 {
+                measuredPctTotal += pct
+                items.append(HardwareSubItem(
+                    id: def.id,
+                    displayName: def.name,
+                    symbolName: def.symbol,
+                    percentOfBattery: pct,
+                    percentPerHour: makeRate(pct),
+                    isMeasured: true
+                ))
+            }
+        }
+
+        // Clamp measured items proportionally only if EnergyModel flushed before the battery gauge ticked.
+        if measuredPctTotal > residualPct && measuredPctTotal > 0 {
+            let scale = residualPct / measuredPctTotal
+            items = items.map { item in
+                let scaled = item.percentOfBattery * scale
+                return HardwareSubItem(
+                    id: item.id,
+                    displayName: item.displayName,
+                    symbolName: item.symbolName,
+                    percentOfBattery: scaled,
+                    percentPerHour: makeRate(scaled),
+                    isMeasured: item.isMeasured
+                )
+            }
+            measuredPctTotal = residualPct
+        }
+
+        let remainderPct = max(0, residualPct - measuredPctTotal)
+        if remainderPct > 0.0001 {
+            items.append(HardwareSubItem(
+                id: "__hw_other__",
+                displayName: "Backlight, USB & Other",
+                symbolName: "sun.max",
+                percentOfBattery: remainderPct,
+                percentPerHour: makeRate(remainderPct),
+                isMeasured: false
+            ))
+        }
+
+        return items
     }
 
     /// Splits real apps for the full view: visible apps meet the hide threshold OR are watchlisted with > 0 energy.

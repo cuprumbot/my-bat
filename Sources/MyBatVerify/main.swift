@@ -217,7 +217,48 @@ struct MyBatVerifyMain {
         }
         """.data(using: .utf8)!
         let decodedLegacy = try? JSONDecoder().decode(TrackingSession.self, from: legacyJSON)
-        check(decodedLegacy != nil && decodedLegacy?.cumulativeDischargedMah == 0 && decodedLegacy?.lastRawMah == nil, "legacy session.json decodes cleanly")
+        check(decodedLegacy != nil && decodedLegacy?.cumulativeDischargedMah == 0 && decodedLegacy?.lastRawMah == nil && decodedLegacy?.lastSeenEnergyModelRowID == 0, "legacy session.json decodes cleanly")
+
+        // 9. EnergyModel pro-rating and Screen and Hardware breakdown sum guarantee
+        var hwSession = TrackingSession(
+            startTimestamp: 1000,
+            startRawMah: 4000,
+            startRawMaxMah: 4000,
+            startVoltageMv: 10000, // fullPack = 144,000 J (1% = 1,440 J)
+            startDisplayPercent: 100,
+            awakeSeconds: 3600
+        )
+        // Interval 800..1200 (400s), session started at 1000 -> 50% overlap!
+        hwSession.addHardwareSample(HardwareEnergySample(
+            id: 10,
+            endTimestamp: 1200,
+            sampleTimeSeconds: 400,
+            memoryFabricJoules: 2880,   // 50% = 1440 J = 1.0%
+            gpuOverheadJoules: 1440,    // 50% = 720 J = 0.5%
+            displayEnginesJoules: 288,  // 50% = 144 J = 0.1%
+            mediaNeuralJoules: 0
+        ))
+        hwSession.recordBatteryLevel(rawCurrentMah: 3800, isExternalConnected: false, wasExternalConnected: false) // 5.0% drop
+        let hwBat = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 1600),
+            displayPercent: 95,
+            rawCurrentMah: 3800,
+            rawMaxMah: 4000,
+            voltageMv: 10000,
+            externalConnected: false,
+            isCharging: false
+        )
+        let hwSummary = UsageCalculator.computeSummary(
+            session: hwSession,
+            currentBattery: hwBat,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        let breakdownSum = hwSummary.hardwareBreakdown.reduce(0) { $0 + $1.percentOfBattery }
+        checkApprox(breakdownSum, hwSummary.screenAndHardware?.percentOfBattery ?? 0, tolerance: 0.001, "hardware breakdown sums exactly to Screen and Hardware")
+        checkApprox(hwSummary.hardwareBreakdown.first { $0.id == "__hw_memory_fabric__" }?.percentOfBattery ?? 0, 1.0, tolerance: 0.01, "pro-rated Memory & Fabric = 1.0%")
+        checkApprox(hwSummary.hardwareBreakdown.first { $0.id == "__hw_other__" }?.percentOfBattery ?? 0, 3.4, tolerance: 0.01, "Backlight, USB & Other remainder = 3.4%")
     }
 
     private static func runLiveProbe() {
@@ -255,6 +296,8 @@ struct MyBatVerifyMain {
         )
         let samples = provider.fetchSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
         samples.forEach { session.addSample($0) }
+        let hwSamples = provider.fetchHardwareSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
+        hwSamples.forEach { session.addHardwareSample($0) }
 
         let summary = UsageCalculator.computeSummary(
             session: session,
@@ -266,7 +309,7 @@ struct MyBatVerifyMain {
 
         print("Live probe (\(currentBattery.stateLabel.rawValue) \(currentBattery.displayPercent)%):")
         print("  Since \(UsageFormatting.sessionStartTime(summary.sessionStart)) · \(UsageFormatting.duration(summary.elapsedSessionSeconds)) awake · \(UsageFormatting.dropPercent(summary.batteryDropPercent))")
-        print("  Samples loaded: \(samples.count)")
+        print("  Samples loaded: \(samples.count) coalition, \(hwSamples.count) hardware")
         for app in summary.topApps {
             print("  - \(app.displayName): \(UsageFormatting.percent(app.percentOfBattery))  \(UsageFormatting.rate(app.percentPerHour))  (\(UsageFormatting.duration(app.activeSeconds)))")
         }
@@ -275,6 +318,10 @@ struct MyBatVerifyMain {
         }
         if let hw = summary.screenAndHardware {
             print("  - \(hw.displayName): \(UsageFormatting.percent(hw.percentOfBattery))  \(UsageFormatting.rate(hw.percentPerHour))")
+            for sub in summary.hardwareBreakdown {
+                let tag = sub.isMeasured ? "measured" : "remainder"
+                print("      · \(sub.displayName): \(UsageFormatting.percent(sub.percentOfBattery))  \(UsageFormatting.rate(sub.percentPerHour))  [\(tag)]")
+            }
         }
     }
 }
