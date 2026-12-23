@@ -156,7 +156,10 @@ public final class SessionCoordinator {
             isExternalConnected: nowSnapshot.externalConnected,
             wasExternalConnected: wasExternal
         )
-        session.recordVoltageSample(nowSnapshot.voltageMv)
+        if !nowSnapshot.externalConnected {
+            // Only sample voltage while discharging so charging voltage spikes never inflate fullPackJoules.
+            session.recordVoltageSample(nowSnapshot.voltageMv)
+        }
 
         // Advance awake seconds (ignoring long sleep gaps > 15 min).
         let delta = nowTs - session.lastBatteryTimestamp

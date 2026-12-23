@@ -44,10 +44,10 @@ struct MyBatVerifyMain {
     }
 
     private static func runUnitChecks() {
-        // 1. Auto-reset trigger: > 10% gain OR >= 80% peak
-        check(!UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 49.5), "9.5% gain below 80% should NOT reset")
-        check(!UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 50.0), "exactly 10% gain below 80% should NOT reset")
-        check(UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 50.1), ">10% gain should reset")
+        // 1. Auto-reset trigger: > 5% gain OR >= 80% peak
+        check(!UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 44.5), "4.5% gain below 80% should NOT reset")
+        check(!UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 45.0), "exactly 5% gain below 80% should NOT reset")
+        check(UsageCalculator.shouldResetOnUnplug(plugStartPercent: 40, plugPeakPercent: 45.1), ">5% gain should reset")
         check(UsageCalculator.shouldResetOnUnplug(plugStartPercent: 78, plugPeakPercent: 80.0), "reaching 80% should reset")
         check(UsageCalculator.shouldResetOnUnplug(plugStartPercent: 80, plugPeakPercent: 80.0), "holding at 80% should reset")
 
@@ -148,16 +148,16 @@ struct MyBatVerifyMain {
         check(UsageFormatting.rate(nil) == "—", "nil rate format")
         check(UsageFormatting.duration(90 * 60) == "1h 30m", "duration format")
 
-        // 6. Baseline lookup skips small <10% plug-in below 80%
+        // 6. Baseline lookup skips small <=5% plug-in below 80%
         let history: [BatteryHistoryPoint] = [
             BatteryHistoryPoint(timestamp: 500, displayPercent: 48, rawCurrentMah: 1920, rawMaxMah: 4000, voltageMv: 11800, externalConnected: false, isCharging: false),
-            BatteryHistoryPoint(timestamp: 400, displayPercent: 52, rawCurrentMah: 2080, rawMaxMah: 4000, voltageMv: 11800, externalConnected: false, isCharging: false), // unplug after only +5%
+            BatteryHistoryPoint(timestamp: 400, displayPercent: 50, rawCurrentMah: 2000, rawMaxMah: 4000, voltageMv: 11800, externalConnected: false, isCharging: false), // unplug after only +3%
             BatteryHistoryPoint(timestamp: 300, displayPercent: 47, rawCurrentMah: 1880, rawMaxMah: 4000, voltageMv: 11800, externalConnected: true, isCharging: true),
             BatteryHistoryPoint(timestamp: 200, displayPercent: 75, rawCurrentMah: 3000, rawMaxMah: 4000, voltageMv: 12000, externalConnected: false, isCharging: false), // real reset start
             BatteryHistoryPoint(timestamp: 100, displayPercent: 80, rawCurrentMah: 3200, rawMaxMah: 4000, voltageMv: 12100, externalConnected: true, isCharging: false)
         ]
         let baseline = UsageCalculator.findCurrentSessionBaseline(from: history)
-        check(baseline?.timestamp == 200, "baseline should skip small +5% plug-in below 80%")
+        check(baseline?.timestamp == 200, "baseline should skip small +3% plug-in below 80%")
 
         // 7. Cumulative discharge survives small top-up and ignores upward gauge jitter
         var cumSession = TrackingSession(
@@ -420,6 +420,23 @@ struct MyBatVerifyMain {
         migrating.recordBatteryState(snapshot: odoTick1, isExternalConnected: false, wasExternalConnected: false)
         check(migrating.hasHardwareDischargeCounter, "migration enables hardware discharge counter")
         checkApprox(migrating.cumulativeDischargedJoules, 7200.0, tolerance: 0.01, "migration preserves 200 mAh as 7200 J")
+
+        // 13. Charging voltage spike must NOT shrink batteryDropPercent or Screen and Hardware
+        let chargingSpike = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 2300),
+            displayPercent: 99, rawCurrentMah: 3960, rawMaxMah: 4100, voltageMv: 12_250,
+            externalConnected: true, isCharging: true,
+            accumulatedDischargeMj: 14_500_000, dischargeAccumulatorCount: 1040
+        )
+        let spikeSummary = UsageCalculator.computeSummary(
+            session: odoSession,
+            currentBattery: chargingSpike,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        checkApprox(spikeSummary.batteryDropPercent, 3.0, tolerance: 0.001, "charging voltage spike does not shrink batteryDropPercent")
+        checkApprox(spikeSummary.screenAndHardware?.percentOfBattery ?? 0, 3.0, tolerance: 0.001, "charging voltage spike does not shrink Screen and Hardware")
     }
 
     private static func runLiveProbe() {

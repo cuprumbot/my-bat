@@ -6,7 +6,7 @@ public enum UsageCalculator {
     public static let screenAndHardwareId = "__screen_and_hardware__"
     public static let screenAndHardwareName = "Screen and Hardware"
 
-    public static let defaultChargeGainResetThreshold = 10.0
+    public static let defaultChargeGainResetThreshold = 5.0
     public static let defaultChargeLimitResetThreshold = 80.0
     public static let popoverMaxRealApps = 5
 
@@ -115,7 +115,7 @@ public enum UsageCalculator {
     }
 
     /// Estimates cumulative discharged mAh across battery history points since `startTimestamp`,
-    /// ignoring upward bumps from small top-ups (<10% below 80%) and gauge noise.
+    /// ignoring upward bumps from small top-ups (<5% below 80%) and gauge noise.
     public static func estimateCumulativeDischargedMah(
         historyNewestFirst: [BatteryHistoryPoint],
         sinceTimestamp: TimeInterval
@@ -151,7 +151,7 @@ public enum UsageCalculator {
         settings: AppSettings,
         dataSourceName: String
     ) -> UsageSummary {
-        let packJoules = max(session.fullPackJoules, currentBattery.fullPackJoules)
+        let packJoules = session.fullPackJoules > 0 ? session.fullPackJoules : currentBattery.fullPackJoules
         let maxMah = Double(max(session.startRawMaxMah, currentBattery.rawMaxMah))
         let rawDropPercent: Double
         if session.hasHardwareDischargeCounter, packJoules > 0 {

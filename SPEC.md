@@ -77,6 +77,7 @@ Open with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`, URI `file:<encodedPath>?mode
 - **Displayed remaining `%` (menu bar, popover, main window):** `actualPercent = round(AppleRawCurrentCapacity / AppleRawMaxCapacity * 100)`, clamped to `0...100` (falling back to `CurrentCapacity` if raw max is unavailable). Avoids macOS's 80% display freeze (where the pack can hold ~83% and drain ~8% before the system icon leaves 80%) while converging to within ~0.2% of macOS near 15–20%.
 - **Full pack energy (joules):**
   $$E_{\text{pack}} = \text{rawMaxMah} \times \frac{\text{avgVoltageMv}}{1000} \times 3.6$$
+  using `session.fullPackJoules` whenever available (falling back to `currentBattery.fullPackJoules` only if `session.fullPackJoules == 0`). Voltage samples are recorded **only while discharging on battery** (`externalConnected == false`), preventing charging voltage spikes (`~+700–850 mV`) from inflating $E_{\text{pack}}$ and artificially shrinking **Screen and Hardware** during brief plug-ins.
 - **Cumulative discharged percentage:**
   $$B_{\text{drop}} = \max\!\left(0,\; \frac{\text{cumulativeDischargedJoules}}{E_{\text{pack}}} \times 100\right)$$
   where `cumulativeDischargedJoules` accumulates monotonic deltas from `PowerTelemetryData.AccumulatedBatteryDischarge` (mJ → J, falling back to `cumulativeDischargedMah` if unavailable).
@@ -127,7 +128,7 @@ If `EnergyModel` temporarily flushes ahead of a battery gauge tick (`measuredPct
   - `settings.json` (`AppSettings`) — `watchlistBundleIds`, `hideThresholdPercent` (default `0.5`), `minRateMinutes` (default `5.0`).
 - **Backwards-compatible decoding:** Use `decodeIfPresent` with sensible defaults for evolving fields and migrate legacy sessions in place on launch.
 - **Reset triggers:**
-  1. **Unplug after qualifying charge:** On `externalConnected` transitioning `true -> false`, reset **only if** `(plugPeakPercent - plugStartPercent) > 10` **OR** `plugPeakPercent >= 80`. Ignore brief sub-10% top-ups below 80%.
+  1. **Unplug after qualifying charge:** On `externalConnected` transitioning `true -> false`, reset **only if** `(plugPeakPercent - plugStartPercent) > 5` **OR** `plugPeakPercent >= 80`. Ignore brief sub-5% top-ups below 80%.
   2. **Shutdown or restart:** On launch, if saved `bootSessionID` is non-empty and differs from `kern.bootsessionuuid`, reset immediately.
   3. **Manual reset:** Clicking **Reset** in the main window presents a confirmation dialog before resetting both coalition and hardware cursors.
 - **Sleep preservation:** Sleep/wake never changes `kern.bootsessionuuid` and pauses refresh timers; wake triggers one catch-up query.
@@ -204,6 +205,6 @@ Using AppKit `NSStatusItem` with `sendAction(on: [.leftMouseUp, .rightMouseUp])`
   - `MyBatVerify` (zero-dependency unit-check and live-probe CLI — avoids `XCTest`, which is absent in Command Line Tools-only environments)
 - **App bundle script (`Scripts/build-app.sh`):** Runs `swift build -c <config>`, assembles `build/MyBat.app/Contents/{MacOS,Resources}`, copies `Info.plist` and `AppIcon.icns`, applies ad-hoc `codesign --force --sign - --deep`, and verifies with `codesign --verify --deep --strict`.
 - **Verification criteria:**
-  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, `PowerOut<N>` deltas/resets/pro-rating/re-anchoring, Option B hardware odometer + two's-complement decoding + `actualPercent`, reboot UUID detection).
+  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug` at `> 5%` or `>= 80%`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, `PowerOut<N>` deltas/resets/pro-rating/re-anchoring, Option B hardware odometer + two's-complement decoding + `actualPercent`, charging-voltage spike invariance, reboot UUID detection).
   - Live `top` check confirms `0.0%` idle CPU, `0.0` power impact, minimal idle wakeups, and `< 20 MB` private memory footprint.
   - Light/Dark Mode menu bar visibility verified on both dark and light wallpapers.
