@@ -52,7 +52,7 @@ struct PopoverView: View {
             Spacer(minLength: 12)
 
             VStack(alignment: .trailing, spacing: 1) {
-                Text("\(summary.currentBattery.displayPercent)%")
+                Text("\(summary.currentBattery.actualPercent)%")
                     .font(.system(size: 20, weight: .semibold))
                     .monospacedDigit()
                 Text(UsageFormatting.dropPercent(summary.batteryDropPercent))

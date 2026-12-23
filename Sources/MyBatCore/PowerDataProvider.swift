@@ -39,9 +39,17 @@ public protocol PowerDataProvider: AnyObject {
 
     /// Returns the maximum row ID currently present in the hardware energy table.
     func latestHardwareRowID() -> Int64
+
+    /// Returns the latest PowerOut snapshot for each active external USB-C port.
+    func latestPowerOutSnapshots() -> [PowerOutSample]
+
+    /// Fetch external USB-C PowerOut samples across all active ports after per-port row ID cursors.
+    func fetchPowerOutSamples(afterRowIDByPort: [String: Int64], sinceTimestamp: TimeInterval) -> [PowerOutSample]
 }
 
 public extension PowerDataProvider {
     func fetchHardwareSamples(afterRowID: Int64, sinceTimestamp: TimeInterval) -> [HardwareEnergySample] { [] }
     func latestHardwareRowID() -> Int64 { 0 }
+    func latestPowerOutSnapshots() -> [PowerOutSample] { [] }
+    func fetchPowerOutSamples(afterRowIDByPort: [String: Int64], sinceTimestamp: TimeInterval) -> [PowerOutSample] { [] }
 }

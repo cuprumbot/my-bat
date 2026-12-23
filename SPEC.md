@@ -22,7 +22,7 @@ A native, minimal-energy macOS menu bar battery tracker for Apple Silicon Macs, 
 | Source | Root Required? | App Sandbox? | Covers System Daemons? | Covers GPU / ANE? | Role |
 | --- | :---: | :---: | :---: | :---: | --- |
 | **Powerlog SQLite** (`/var/db/powerlog/Library/BatteryLife/CurrentPowerlog.PLSQL`, read-only) | No | No | Yes | Yes | **Primary source.** Already groups helper/XPC/GPU/renderer processes into app coalitions by `BundleId`, and logs SoC hardware rail energy. *Caveat:* undocumented internal Apple database; schema or permissions may change in future macOS versions. |
-| **`AppleSmartBattery` (IOKit)** | No | Yes | N/A | N/A | **Live battery state.** Public API providing `CurrentCapacity`, `ExternalConnected`, `IsCharging`, `Voltage`, and `BatteryData.{AppleRawCurrentCapacity, AppleRawMaxCapacity}`. Event-driven via `IOPSNotificationCreateRunLoopSource`. |
+| **`AppleSmartBattery` (IOKit)** | No | Yes | N/A | N/A | **Live battery state & discharge odometer.** Public API providing `CurrentCapacity`, `ExternalConnected`, `IsCharging`, `Voltage`, `BatteryData.{AppleRawCurrentCapacity, AppleRawMaxCapacity}`, and `PowerTelemetryData.{AccumulatedBatteryDischarge, BatteryDischargeAccumulatorCount}` (exact mJ odometer). Event-driven via `IOPSNotificationCreateRunLoopSource`. |
 | **`proc_pid_rusage` (`RUSAGE_INFO_V6`)** | No | No | No (`EPERM`) | No | **Fallback candidate.** Public SDK API exposing `ri_energy_nj`, `ri_penergy_nj`, wakeups, and cycles for processes owned by the current UID only. Abstracted via `PowerDataProvider`. |
 | **`powermetrics`** | **Yes** | No | Yes | Yes | **Rejected.** Requires persistent sudo / privileged helper daemon and adds unnecessary overhead. |
 
@@ -40,7 +40,11 @@ Open with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`, URI `file:<encodedPath>?mode
      - Unattributed GPU Overhead: `max(0, GPU - "GPU Energy")`
      - Display Engines (SoC controllers only, **not** LCD backlight): `DISP + DISPEXT`
      - Media, Camera & Neural Engines: `AVE + ISP + ANE`
-3. **`PLBatteryAgent_EventBackward_Battery`**
+3. **`PLBatteryAgent_EventBackward_PowerOut<N>`**
+   - Per-port USB-C external power output tables (`PowerOut0`, `PowerOut1`, `PowerOut2`, ...; discovered dynamically via `sqlite_master`).
+   - Columns used (**millijoules**, i.e., `mW·s`; divide by `1000.0` for joules): `AccumulatedPower`, `AccumulatorCount`, `VConnAccumulatedPower`, `VConnAccumulatorCount`.
+   - Tracked via per-port deltas; resets cleanly when an accumulator drops (unplug/replug, sleep, or reboot) and pro-rates the first sample against `session.startTimestamp`.
+4. **`PLBatteryAgent_EventBackward_Battery`**
    - Historical battery points used only on first launch (when no saved session exists) to bootstrap from the most recent qualifying unplug event.
 
 ### Critical Verified Telemetry Quirks
@@ -55,11 +59,12 @@ Open with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`, URI `file:<encodedPath>?mode
    - Pressing `⌘Q` terminates the app and helpers, emptying the coalition so `time_nonempty` stops advancing until relaunch.
 3. **Database rotation:**
    - Powerlog archives and rotates periodically, which can reset `MAX(ID)`.
-   - Detect rotation via `currentMaxID > 0 && currentMaxID < lastSeenRowID` (separately for both `CoalitionInterval` and `EnergyModel`), reset the cursor to `0`, and catch up using `timestamp` filtering.
+   - Detect rotation via `currentMaxID > 0 && currentMaxID < lastSeenRowID` (separately for `CoalitionInterval`, `EnergyModel`, and each `PowerOut<N>` table), reset the cursor to `0`, and catch up using `timestamp` filtering.
 4. **Measured vs. unmeasured hardware rails:**
    - Dynamic per-app CPU+GPU+ANE often represents only a fraction of total battery drain during light-to-medium workloads (larger shares appear under heavy CPU/GPU load).
    - `EnergyModel` provides **real measured** energy for Memory & Fabric, Unattributed GPU Overhead, Display Engines, and Media/Neural Engines.
-   - It does **not** provide joules/mW for the **LCD backlight**, **bus-powered USB/Ethernet/display adapters** (`PowerOut0` may be empty), **audio speakers**, **Wi-Fi/Bluetooth/SSD**, or **DC-DC conversion losses** (`WLANPowerPhyActivity` durations may be `NULL`). Always group those honestly into a single unmeasured remainder row rather than inventing estimates.
+   - `PowerOut<N>` provides **real measured** energy for bus-powered USB-C external devices (main bus + VConn) on active ports.
+   - It does **not** provide joules/mW for the **LCD backlight**, **audio speakers**, **Wi-Fi/Bluetooth/SSD**, or **DC-DC conversion losses** (`WLANPowerPhyActivity` durations may be `NULL`). Always group those honestly into a single unmeasured remainder row rather than inventing estimates.
 5. **Reboot vs. sleep detection:**
    - Use `sysctlbyname("kern.bootsessionuuid", ...)`. macOS generates a new UUID on every boot/shutdown/restart and preserves it unchanged across sleep/wake.
 
@@ -67,15 +72,15 @@ Open with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`, URI `file:<encodedPath>?mode
 
 ## 3. Energy-to-Percentage Math & Attribution Model
 
-### Direct Share Model (Actual Battery Drop)
+### Single-Source-of-Truth Battery % & Discharge Odometer (Option B)
 
-Show each app's actual measured CPU/GPU/ANE share of the battery pack rather than stretching app percentages to absorb hardware/idle overhead:
-
-- Full pack energy (joules):
+- **Displayed remaining `%` (menu bar, popover, main window):** `actualPercent = round(AppleRawCurrentCapacity / AppleRawMaxCapacity * 100)`, clamped to `0...100` (falling back to `CurrentCapacity` if raw max is unavailable). Avoids macOS's 80% display freeze (where the pack can hold ~83% and drain ~8% before the system icon leaves 80%) while converging to within ~0.2% of macOS near 15–20%.
+- **Full pack energy (joules):**
   $$E_{\text{pack}} = \text{rawMaxMah} \times \frac{\text{avgVoltageMv}}{1000} \times 3.6$$
-- Cumulative discharged percentage:
-  $$B_{\text{drop}} = \max\!\left(0,\; \frac{\text{cumulativeDischargedMah}}{\text{rawMaxMah}} \times 100\right)$$
-- App battery percentage:
+- **Cumulative discharged percentage:**
+  $$B_{\text{drop}} = \max\!\left(0,\; \frac{\text{cumulativeDischargedJoules}}{E_{\text{pack}}} \times 100\right)$$
+  where `cumulativeDischargedJoules` accumulates monotonic deltas from `PowerTelemetryData.AccumulatedBatteryDischarge` (mJ → J, falling back to `cumulativeDischargedMah` if unavailable).
+- **App battery percentage:**
   $$\text{Pct}_i = \frac{E_i}{E_{\text{pack}}} \times 100$$
 - **`macOS System` percentage:** sum of non-user-app coalition joules divided by $E_{\text{pack}} \times 100$.
 - **`Screen and Hardware` percentage:**
@@ -86,11 +91,12 @@ Show each app's actual measured CPU/GPU/ANE share of the battery pack rather tha
 
 Each `EnergyModel` row is pro-rated across `session.startTimestamp` by `overlap / SampleTime` so pre-reset energy never leaks into a fresh session:
 
+- `External USB Devices` (`PowerOut<N>`: `AccumulatedPower + VConnAccumulatedPower` deltas) — measured when `> 0`
 - `Memory & Fabric` (`DRAM + AMCC + DCS`) — measured
 - `Unattributed GPU Overhead` (`max(0, GPU - "GPU Energy")`) — measured
 - `Display Engines` (`DISP + DISPEXT`) — measured
 - `Media & Neural Engines` (`AVE + ISP + ANE`) — measured
-- `Backlight, USB & Other` — remainder: `max(0, residualPct - measuredPctTotal)`
+- `Backlight & Other` (or `Backlight, USB & Other` when no USB draw is measured) — remainder: `max(0, residualPct - measuredPctTotal)`
 
 If `EnergyModel` temporarily flushes ahead of a battery gauge tick (`measuredPctTotal > residualPct`), scale measured sub-rows proportionally down to `residualPct` until the next gauge tick.
 
@@ -101,11 +107,11 @@ If `EnergyModel` temporarily flushes ahead of a battery gauge tick (`measuredPct
 - **`macOS System`, `Screen and Hardware`, and hardware sub-rows:** Denominator is total session awake hours ($H_{\text{session}}$, excluding sleep gaps `> 15 min`).
 - **Minimum floor:** Display `—` until an entry has accumulated at least **5 minutes** (`300 s`) to prevent noisy spikes from brief launches.
 
-### Cumulative Discharge (Surviving Small Top-Ups & Gauge Jitter)
+### Cumulative Discharge (Hardware Odometer Surviving Top-Ups & Gauge Jitter)
 
-- While **plugged in** (`externalConnected == true`): do not add to `cumulativeDischargedMah`; update `lastRawMah` to the current capacity.
-- On **unplug without auto-reset**: re-anchor `lastRawMah` at the new higher level so the charge gain is ignored and subsequent drops count immediately.
-- While **continuously discharging**: only add `prevMah - currentMah` when `currentMah < prevMah` and update `lastRawMah`. Ignore small upward fuel-gauge bounces to prevent double-counting.
+- Primary source: `PowerTelemetryData.AccumulatedBatteryDischarge` (decoded from macOS's two's-complement negative 64-bit integer to non-negative mJ) paired with `BatteryDischargeAccumulatorCount`.
+- While **plugged in** (`externalConnected == true`) or on **unplug without auto-reset**: do not add to `cumulativeDischargedJoules`; re-anchor the last odometer reading cleanly.
+- While **continuously discharging**: add `(curMj - prevMj) / 1000.0` only when both `curMj >= prevMj` and `curCnt >= prevCnt`. If the counter ever resets or `PowerTelemetryData` is unavailable, re-anchor cleanly / fall back to `cumulativeDischargedMah` (which ignores upward fuel-gauge bounces).
 
 ### App Classification Rule
 
@@ -117,7 +123,7 @@ If `EnergyModel` temporarily flushes ahead of a battery gauge tick (`measuredPct
 ## 4. Session Lifecycle, Auto-Reset & Persistence
 
 - **Storage:** Atomically persisted JSON under `~/Library/Application Support/MyBat/`:
-  - `session.json` (`TrackingSession`) — baseline, cursors (`lastSeenPowerlogRowID`, `lastSeenEnergyModelRowID`), `awakeSeconds`, voltage running average, accumulated coalitions, hardware energy totals, `cumulativeDischargedMah`, `lastRawMah`, `plugTracking`, `bootSessionID`.
+  - `session.json` (`TrackingSession`) — baseline, cursors (`lastSeenPowerlogRowID`, `lastSeenEnergyModelRowID`, `powerOutStateByPort`, `hasSeededPowerOut`), `awakeSeconds`, voltage running average, accumulated coalitions, hardware energy totals (including `usbExternalJoules`), discharge odometer (`cumulativeDischargedJoules`, `lastDischargeAccumulatorMj`, `lastDischargeAccumulatorCount`, `hasHardwareDischargeCounter`), mAh fallback (`cumulativeDischargedMah`, `lastRawMah`), `plugTracking`, `bootSessionID`.
   - `settings.json` (`AppSettings`) — `watchlistBundleIds`, `hideThresholdPercent` (default `0.5`), `minRateMinutes` (default `5.0`).
 - **Backwards-compatible decoding:** Use `decodeIfPresent` with sensible defaults for evolving fields and migrate legacy sessions in place on launch.
 - **Reset triggers:**
@@ -164,7 +170,7 @@ Using AppKit `NSStatusItem` with `sendAction(on: [.leftMouseUp, .rightMouseUp])`
 - Header summary + **Reset** (confirmation dialog) + **Settings** gear sheet.
 - Sortable **Used** / **Rate** column headers (`nil` rates sorted last).
 - Full-view filtering: shows real apps where `percentOfBattery >= hideThresholdPercent` **OR** app is in the user's watchlist with `energyJoules > 0`. Everything else collapses behind `▸ Show N small spenders (< X.X%)`.
-- Expandable **`Screen and Hardware`** row disclosing real `EnergyModel` sub-rows plus `Backlight, USB & Other`.
+- Expandable **`Screen and Hardware`** row disclosing real `EnergyModel` and `PowerOut<N>` sub-rows (`External USB Devices` when `> 0`) plus `Backlight & Other` (or `Backlight, USB & Other` when no USB draw is measured).
 - **Dock & app switcher behavior:** Launch with `LSUIElement = true` / `.accessory`. Switch to `.regular` when opening the main window (shows in Dock & `⌘Tab`), handle `applicationShouldHandleReopen`, and switch back to `.accessory` on red-button window close (stays running in menu bar without requiring `⌘Q`).
 
 ### Settings Sheet (`560 × 600 pt`)
@@ -198,6 +204,6 @@ Using AppKit `NSStatusItem` with `sendAction(on: [.leftMouseUp, .rightMouseUp])`
   - `MyBatVerify` (zero-dependency unit-check and live-probe CLI — avoids `XCTest`, which is absent in Command Line Tools-only environments)
 - **App bundle script (`Scripts/build-app.sh`):** Runs `swift build -c <config>`, assembles `build/MyBat.app/Contents/{MacOS,Resources}`, copies `Info.plist` and `AppIcon.icns`, applies ad-hoc `codesign --force --sign - --deep`, and verifies with `codesign --verify --deep --strict`.
 - **Verification criteria:**
-  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, reboot UUID detection).
+  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, `PowerOut<N>` deltas/resets/pro-rating/re-anchoring, Option B hardware odometer + two's-complement decoding + `actualPercent`, reboot UUID detection).
   - Live `top` check confirms `0.0%` idle CPU, `0.0` power impact, minimal idle wakeups, and `< 20 MB` private memory footprint.
   - Light/Dark Mode menu bar visibility verified on both dark and light wallpapers.

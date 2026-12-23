@@ -114,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let label = viewModel.currentBattery.stateLabel
-        let percent = viewModel.currentBattery.displayPercent
+        let percent = viewModel.currentBattery.actualPercent
 
         if label == lastRenderedState && percent == lastRenderedPercent {
             return

@@ -253,6 +253,125 @@ public final class PowerlogProvider: PowerDataProvider {
         return results
     }
 
+    public func latestPowerOutSnapshots() -> [PowerOutSample] {
+        guard let db = openReadOnly() else { return [] }
+        defer { sqlite3_close(db) }
+
+        var snapshots: [PowerOutSample] = []
+        for (portIndex, tableName) in discoverPowerOutTables(in: db) {
+            let sql = """
+                SELECT ID, timestamp, AccumulatedPower, AccumulatorCount,
+                       VConnAccumulatedPower, VConnAccumulatorCount
+                FROM \(tableName)
+                ORDER BY ID DESC
+                LIMIT 1;
+                """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                continue
+            }
+            defer { sqlite3_finalize(statement) }
+
+            if sqlite3_step(statement) == SQLITE_ROW {
+                snapshots.append(PowerOutSample(
+                    portIndex: portIndex,
+                    id: sqlite3_column_int64(statement, 0),
+                    timestamp: sqlite3_column_double(statement, 1),
+                    accumulatedPowerMj: sqlite3_column_double(statement, 2),
+                    accumulatorCount: sqlite3_column_int64(statement, 3),
+                    vconnAccumulatedPowerMj: sqlite3_column_double(statement, 4),
+                    vconnAccumulatorCount: sqlite3_column_int64(statement, 5)
+                ))
+            }
+        }
+        return snapshots
+    }
+
+    public func fetchPowerOutSamples(
+        afterRowIDByPort: [String: Int64],
+        sinceTimestamp: TimeInterval
+    ) -> [PowerOutSample] {
+        guard let db = openReadOnly() else { return [] }
+        defer { sqlite3_close(db) }
+
+        var results: [PowerOutSample] = []
+        for (portIndex, tableName) in discoverPowerOutTables(in: db) {
+            let afterRowID = afterRowIDByPort[String(portIndex)] ?? 0
+            let useRowID = afterRowID > 0
+            let sql: String
+            if useRowID {
+                sql = """
+                    SELECT ID, timestamp, AccumulatedPower, AccumulatorCount,
+                           VConnAccumulatedPower, VConnAccumulatorCount
+                    FROM \(tableName)
+                    WHERE ID > ? AND timestamp > ?
+                    ORDER BY ID ASC;
+                    """
+            } else {
+                sql = """
+                    SELECT ID, timestamp, AccumulatedPower, AccumulatorCount,
+                           VConnAccumulatedPower, VConnAccumulatorCount
+                    FROM \(tableName)
+                    WHERE timestamp > ?
+                    ORDER BY ID ASC;
+                    """
+            }
+
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                continue
+            }
+            defer { sqlite3_finalize(statement) }
+
+            if useRowID {
+                sqlite3_bind_int64(statement, 1, afterRowID)
+                sqlite3_bind_double(statement, 2, sinceTimestamp)
+            } else {
+                sqlite3_bind_double(statement, 1, sinceTimestamp)
+            }
+
+            while sqlite3_step(statement) == SQLITE_ROW {
+                results.append(PowerOutSample(
+                    portIndex: portIndex,
+                    id: sqlite3_column_int64(statement, 0),
+                    timestamp: sqlite3_column_double(statement, 1),
+                    accumulatedPowerMj: sqlite3_column_double(statement, 2),
+                    accumulatorCount: sqlite3_column_int64(statement, 3),
+                    vconnAccumulatedPowerMj: sqlite3_column_double(statement, 4),
+                    vconnAccumulatorCount: sqlite3_column_int64(statement, 5)
+                ))
+            }
+        }
+        return results
+    }
+
+    private func discoverPowerOutTables(in db: OpaquePointer) -> [(portIndex: Int, tableName: String)] {
+        let prefix = "PLBatteryAgent_EventBackward_PowerOut"
+        let sql = """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name LIKE '\(prefix)%'
+            ORDER BY name ASC;
+            """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+
+        var tables: [(Int, String)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let name = columnString(statement, 0)
+            guard name.hasPrefix(prefix) else { continue }
+            let suffix = String(name.dropFirst(prefix.count))
+            guard !suffix.isEmpty, suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let portIndex = Int(suffix) else {
+                continue
+            }
+            tables.append((portIndex, name))
+        }
+        return tables
+    }
+
     private func openReadOnly() -> OpaquePointer? {
         guard FileManager.default.isReadableFile(atPath: databasePath) else {
             return nil

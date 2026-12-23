@@ -46,6 +46,10 @@ public final class BatteryMonitor {
             ?? (dict["AppleRawMaxCapacity"] as? Int)
             ?? 100
 
+        let telemetryData = dict["PowerTelemetryData"] as? [String: Any]
+        let accumulatedDischargeMj = Self.decodeDischargeMagnitudeMj(telemetryData?["AccumulatedBatteryDischarge"])
+        let dischargeAccumulatorCount = (telemetryData?["BatteryDischargeAccumulatorCount"] as? NSNumber)?.int64Value
+
         return BatterySnapshot(
             timestamp: Date(),
             displayPercent: displayPercent,
@@ -53,8 +57,21 @@ public final class BatteryMonitor {
             rawMaxMah: rawMaxMah,
             voltageMv: voltageMv,
             externalConnected: externalConnected,
-            isCharging: isCharging
+            isCharging: isCharging,
+            accumulatedDischargeMj: accumulatedDischargeMj,
+            dischargeAccumulatorCount: dischargeAccumulatorCount
         )
+    }
+
+    /// Decodes `PowerTelemetryData.AccumulatedBatteryDischarge` (mJ) as a non-negative magnitude.
+    /// macOS stores discharge as a negative signed 64-bit integer exposed in two's-complement UInt64 form.
+    public static func decodeDischargeMagnitudeMj(_ rawValue: Any?) -> Double? {
+        guard let number = rawValue as? NSNumber else { return nil }
+        let signed = Int64(bitPattern: number.uint64Value)
+        if signed == Int64.min {
+            return Double(Int64.max)
+        }
+        return Double(abs(signed))
     }
 
     public func startMonitoring() {

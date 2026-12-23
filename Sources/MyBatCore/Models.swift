@@ -39,6 +39,8 @@ public struct BatterySnapshot: Codable, Equatable, Sendable {
     public let voltageMv: Int
     public let externalConnected: Bool
     public let isCharging: Bool
+    public let accumulatedDischargeMj: Double?
+    public let dischargeAccumulatorCount: Int64?
 
     public init(
         timestamp: Date = Date(),
@@ -47,7 +49,9 @@ public struct BatterySnapshot: Codable, Equatable, Sendable {
         rawMaxMah: Int,
         voltageMv: Int,
         externalConnected: Bool,
-        isCharging: Bool
+        isCharging: Bool,
+        accumulatedDischargeMj: Double? = nil,
+        dischargeAccumulatorCount: Int64? = nil
     ) {
         self.timestamp = timestamp
         self.displayPercent = displayPercent
@@ -56,6 +60,8 @@ public struct BatterySnapshot: Codable, Equatable, Sendable {
         self.voltageMv = voltageMv
         self.externalConnected = externalConnected
         self.isCharging = isCharging
+        self.accumulatedDischargeMj = accumulatedDischargeMj
+        self.dischargeAccumulatorCount = dischargeAccumulatorCount
     }
 
     public var stateLabel: BatteryStateLabel {
@@ -68,6 +74,13 @@ public struct BatterySnapshot: Codable, Equatable, Sendable {
     public var rawPercent: Double {
         guard rawMaxMah > 0 else { return Double(displayPercent) }
         return Double(rawCurrentMah) / Double(rawMaxMah) * 100.0
+    }
+
+    /// Actual remaining battery percentage from raw capacity (Option B single source of truth).
+    /// Falls back to macOS's `CurrentCapacity` if raw capacity is unavailable.
+    public var actualPercent: Int {
+        guard rawMaxMah > 0 else { return max(0, min(100, displayPercent)) }
+        return max(0, min(100, Int(rawPercent.rounded())))
     }
 
     public var fullPackJoules: Double {
@@ -188,22 +201,88 @@ public struct HardwareEnergySample: Equatable, Sendable {
     }
 }
 
+public struct PowerOutSample: Equatable, Sendable {
+    public let portIndex: Int
+    public let id: Int64
+    public let timestamp: TimeInterval
+    public let accumulatedPowerMj: Double
+    public let accumulatorCount: Int64
+    public let vconnAccumulatedPowerMj: Double
+    public let vconnAccumulatorCount: Int64
+
+    public init(
+        portIndex: Int,
+        id: Int64,
+        timestamp: TimeInterval,
+        accumulatedPowerMj: Double,
+        accumulatorCount: Int64,
+        vconnAccumulatedPowerMj: Double = 0,
+        vconnAccumulatorCount: Int64 = 0
+    ) {
+        self.portIndex = portIndex
+        self.id = id
+        self.timestamp = timestamp
+        self.accumulatedPowerMj = accumulatedPowerMj
+        self.accumulatorCount = accumulatorCount
+        self.vconnAccumulatedPowerMj = vconnAccumulatedPowerMj
+        self.vconnAccumulatorCount = vconnAccumulatorCount
+    }
+}
+
+public struct PowerOutPortState: Codable, Equatable, Sendable {
+    public var lastRowID: Int64
+    public var lastTimestamp: TimeInterval
+    public var lastAccumulatedPowerMj: Double
+    public var lastAccumulatorCount: Int64
+    public var lastVConnAccumulatedPowerMj: Double
+    public var lastVConnAccumulatorCount: Int64
+
+    public init(sample: PowerOutSample) {
+        self.lastRowID = sample.id
+        self.lastTimestamp = sample.timestamp
+        self.lastAccumulatedPowerMj = max(0, sample.accumulatedPowerMj)
+        self.lastAccumulatorCount = max(0, sample.accumulatorCount)
+        self.lastVConnAccumulatedPowerMj = max(0, sample.vconnAccumulatedPowerMj)
+        self.lastVConnAccumulatorCount = max(0, sample.vconnAccumulatorCount)
+    }
+}
+
 public struct HardwareEnergyTotals: Codable, Equatable, Sendable {
     public var memoryFabricJoules: Double
     public var gpuOverheadJoules: Double
     public var displayEnginesJoules: Double
     public var mediaNeuralJoules: Double
+    public var usbExternalJoules: Double
 
     public init(
         memoryFabricJoules: Double = 0,
         gpuOverheadJoules: Double = 0,
         displayEnginesJoules: Double = 0,
-        mediaNeuralJoules: Double = 0
+        mediaNeuralJoules: Double = 0,
+        usbExternalJoules: Double = 0
     ) {
         self.memoryFabricJoules = memoryFabricJoules
         self.gpuOverheadJoules = gpuOverheadJoules
         self.displayEnginesJoules = displayEnginesJoules
         self.mediaNeuralJoules = mediaNeuralJoules
+        self.usbExternalJoules = usbExternalJoules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case memoryFabricJoules
+        case gpuOverheadJoules
+        case displayEnginesJoules
+        case mediaNeuralJoules
+        case usbExternalJoules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        memoryFabricJoules = try container.decodeIfPresent(Double.self, forKey: .memoryFabricJoules) ?? 0
+        gpuOverheadJoules = try container.decodeIfPresent(Double.self, forKey: .gpuOverheadJoules) ?? 0
+        displayEnginesJoules = try container.decodeIfPresent(Double.self, forKey: .displayEnginesJoules) ?? 0
+        mediaNeuralJoules = try container.decodeIfPresent(Double.self, forKey: .mediaNeuralJoules) ?? 0
+        usbExternalJoules = try container.decodeIfPresent(Double.self, forKey: .usbExternalJoules) ?? 0
     }
 
     public mutating func add(_ sample: HardwareEnergySample, sessionStart: TimeInterval) {
@@ -271,8 +350,14 @@ public struct TrackingSession: Codable, Equatable, Sendable {
     public var plugTracking: PlugTrackingState?
     public var cumulativeDischargedMah: Double
     public var lastRawMah: Int?
+    public var cumulativeDischargedJoules: Double
+    public var lastDischargeAccumulatorMj: Double?
+    public var lastDischargeAccumulatorCount: Int64?
+    public var hasHardwareDischargeCounter: Bool
     public var lastSeenEnergyModelRowID: Int64
     public var hardwareEnergy: HardwareEnergyTotals
+    public var powerOutStateByPort: [String: PowerOutPortState]
+    public var hasSeededPowerOut: Bool
     public var bootSessionID: String?
 
     public init(
@@ -287,8 +372,14 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         plugTracking: PlugTrackingState? = nil,
         cumulativeDischargedMah: Double = 0,
         lastRawMah: Int? = nil,
+        cumulativeDischargedJoules: Double = 0,
+        lastDischargeAccumulatorMj: Double? = nil,
+        lastDischargeAccumulatorCount: Int64? = nil,
+        hasHardwareDischargeCounter: Bool = false,
         lastSeenEnergyModelRowID: Int64 = 0,
         hardwareEnergy: HardwareEnergyTotals = HardwareEnergyTotals(),
+        powerOutStateByPort: [String: PowerOutPortState] = [:],
+        hasSeededPowerOut: Bool = false,
         bootSessionID: String? = nil
     ) {
         self.startTimestamp = startTimestamp
@@ -306,8 +397,14 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         self.plugTracking = plugTracking
         self.cumulativeDischargedMah = cumulativeDischargedMah
         self.lastRawMah = lastRawMah ?? startRawMah
+        self.cumulativeDischargedJoules = cumulativeDischargedJoules
+        self.lastDischargeAccumulatorMj = lastDischargeAccumulatorMj
+        self.lastDischargeAccumulatorCount = lastDischargeAccumulatorCount
+        self.hasHardwareDischargeCounter = hasHardwareDischargeCounter
         self.lastSeenEnergyModelRowID = lastSeenEnergyModelRowID
         self.hardwareEnergy = hardwareEnergy
+        self.powerOutStateByPort = powerOutStateByPort
+        self.hasSeededPowerOut = hasSeededPowerOut
         self.bootSessionID = bootSessionID
     }
 
@@ -328,8 +425,14 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         plugTracking = try container.decodeIfPresent(PlugTrackingState.self, forKey: .plugTracking)
         cumulativeDischargedMah = try container.decodeIfPresent(Double.self, forKey: .cumulativeDischargedMah) ?? 0
         lastRawMah = try container.decodeIfPresent(Int.self, forKey: .lastRawMah)
+        cumulativeDischargedJoules = try container.decodeIfPresent(Double.self, forKey: .cumulativeDischargedJoules) ?? 0
+        lastDischargeAccumulatorMj = try container.decodeIfPresent(Double.self, forKey: .lastDischargeAccumulatorMj)
+        lastDischargeAccumulatorCount = try container.decodeIfPresent(Int64.self, forKey: .lastDischargeAccumulatorCount)
+        hasHardwareDischargeCounter = try container.decodeIfPresent(Bool.self, forKey: .hasHardwareDischargeCounter) ?? false
         lastSeenEnergyModelRowID = try container.decodeIfPresent(Int64.self, forKey: .lastSeenEnergyModelRowID) ?? 0
         hardwareEnergy = try container.decodeIfPresent(HardwareEnergyTotals.self, forKey: .hardwareEnergy) ?? HardwareEnergyTotals()
+        powerOutStateByPort = try container.decodeIfPresent([String: PowerOutPortState].self, forKey: .powerOutStateByPort) ?? [:]
+        hasSeededPowerOut = try container.decodeIfPresent(Bool.self, forKey: .hasSeededPowerOut) ?? false
         bootSessionID = try container.decodeIfPresent(String.self, forKey: .bootSessionID)
     }
 
@@ -347,6 +450,141 @@ public struct TrackingSession: Codable, Equatable, Sendable {
         if sample.id > lastSeenEnergyModelRowID {
             lastSeenEnergyModelRowID = sample.id
         }
+    }
+
+    /// Re-anchors per-port USB PowerOut cursors without adding accumulated energy (used on session start / post-AC resume).
+    public mutating func anchorPowerOutSnapshots(_ snapshots: [PowerOutSample]) {
+        var anchored: [String: PowerOutPortState] = [:]
+        for sample in snapshots {
+            anchored[String(sample.portIndex)] = PowerOutPortState(sample: sample)
+        }
+        powerOutStateByPort = anchored
+        hasSeededPowerOut = true
+    }
+
+    /// Accumulates energy delta (main bus + VConn, in millijoules -> joules) from a PowerOut row.
+    /// Handles accumulator resets and pro-rates the first row if its window began before `startTimestamp`.
+    public mutating func addPowerOutSample(_ sample: PowerOutSample) {
+        let key = String(sample.portIndex)
+        guard sample.timestamp > startTimestamp else { return }
+
+        if let prev = powerOutStateByPort[key] {
+            if sample.id > 0 && sample.id == prev.lastRowID {
+                return
+            }
+            let mainDeltaJ = Self.powerOutDeltaJoules(
+                currentMj: sample.accumulatedPowerMj,
+                currentCount: sample.accumulatorCount,
+                previousMj: prev.lastAccumulatedPowerMj,
+                previousCount: prev.lastAccumulatorCount,
+                sampleTimestamp: sample.timestamp,
+                sessionStart: startTimestamp
+            )
+            let vconnDeltaJ = Self.powerOutDeltaJoules(
+                currentMj: sample.vconnAccumulatedPowerMj,
+                currentCount: sample.vconnAccumulatorCount,
+                previousMj: prev.lastVConnAccumulatedPowerMj,
+                previousCount: prev.lastVConnAccumulatorCount,
+                sampleTimestamp: sample.timestamp,
+                sessionStart: startTimestamp
+            )
+            hardwareEnergy.usbExternalJoules += mainDeltaJ + vconnDeltaJ
+        } else {
+            let mainJ = Self.initialPowerOutJoules(
+                accumulatedMj: sample.accumulatedPowerMj,
+                countSeconds: sample.accumulatorCount,
+                sampleTimestamp: sample.timestamp,
+                sessionStart: startTimestamp
+            )
+            let vconnJ = Self.initialPowerOutJoules(
+                accumulatedMj: sample.vconnAccumulatedPowerMj,
+                countSeconds: sample.vconnAccumulatorCount,
+                sampleTimestamp: sample.timestamp,
+                sessionStart: startTimestamp
+            )
+            hardwareEnergy.usbExternalJoules += mainJ + vconnJ
+        }
+
+        powerOutStateByPort[key] = PowerOutPortState(sample: sample)
+        hasSeededPowerOut = true
+    }
+
+    private static func powerOutDeltaJoules(
+        currentMj: Double,
+        currentCount: Int64,
+        previousMj: Double,
+        previousCount: Int64,
+        sampleTimestamp: TimeInterval,
+        sessionStart: TimeInterval
+    ) -> Double {
+        let curMj = max(0, currentMj)
+        let curCnt = max(0, currentCount)
+        if curMj >= previousMj && curCnt >= previousCount {
+            return (curMj - previousMj) / 1000.0
+        }
+        // Accumulator reset (unplug/replug, sleep, or reboot) between samples.
+        return initialPowerOutJoules(
+            accumulatedMj: curMj,
+            countSeconds: curCnt,
+            sampleTimestamp: sampleTimestamp,
+            sessionStart: sessionStart
+        )
+    }
+
+    private static func initialPowerOutJoules(
+        accumulatedMj: Double,
+        countSeconds: Int64,
+        sampleTimestamp: TimeInterval,
+        sessionStart: TimeInterval
+    ) -> Double {
+        guard accumulatedMj > 0, countSeconds > 0, sampleTimestamp > sessionStart else {
+            return 0
+        }
+        let duration = Double(countSeconds)
+        let intervalStart = sampleTimestamp - duration
+        let overlap = max(0, sampleTimestamp - max(intervalStart, sessionStart))
+        let ratio = min(1.0, overlap / duration)
+        return (accumulatedMj / 1000.0) * ratio
+    }
+
+    /// Updates cumulative battery discharge using the monotonic hardware energy odometer
+    /// (`PowerTelemetryData.AccumulatedBatteryDischarge`) when available, falling back to raw mAh.
+    public mutating func recordBatteryState(
+        snapshot: BatterySnapshot,
+        isExternalConnected: Bool,
+        wasExternalConnected: Bool
+    ) {
+        // Keep raw mAh fallback updated regardless.
+        recordBatteryLevel(
+            rawCurrentMah: snapshot.rawCurrentMah,
+            isExternalConnected: isExternalConnected,
+            wasExternalConnected: wasExternalConnected
+        )
+
+        guard let curMj = snapshot.accumulatedDischargeMj,
+              let curCnt = snapshot.dischargeAccumulatorCount else {
+            return
+        }
+
+        if isExternalConnected || wasExternalConnected {
+            lastDischargeAccumulatorMj = curMj
+            lastDischargeAccumulatorCount = curCnt
+            hasHardwareDischargeCounter = true
+            return
+        }
+
+        if let prevMj = lastDischargeAccumulatorMj, let prevCnt = lastDischargeAccumulatorCount {
+            if curMj >= prevMj && curCnt >= prevCnt {
+                cumulativeDischargedJoules += (curMj - prevMj) / 1000.0
+            }
+        } else if cumulativeDischargedJoules == 0 && cumulativeDischargedMah > 0 {
+            // Preserve prior session progress when upgrading from a pre-Option-B session.json.
+            cumulativeDischargedJoules = cumulativeDischargedMah * (averageVoltageMv / 1000.0) * 3.6
+        }
+
+        lastDischargeAccumulatorMj = curMj
+        lastDischargeAccumulatorCount = curCnt
+        hasHardwareDischargeCounter = true
     }
 
     /// Updates cumulative discharge safely across small top-ups and fuel-gauge jitter.

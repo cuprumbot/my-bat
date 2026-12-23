@@ -73,6 +73,27 @@ public final class SessionCoordinator {
                     }
                     migrated = true
                 }
+                // Backfill USB-C PowerOut energy once if upgrading from a session without PowerOut tracking.
+                if !existing.hasSeededPowerOut {
+                    let powerOutSamples = powerProvider.fetchPowerOutSamples(
+                        afterRowIDByPort: [:],
+                        sinceTimestamp: existing.startTimestamp
+                    )
+                    for sample in powerOutSamples {
+                        existing.addPowerOutSample(sample)
+                    }
+                    existing.hasSeededPowerOut = true
+                    migrated = true
+                }
+                // Migrate legacy session.json to the hardware discharge odometer without losing progress.
+                if !existing.hasHardwareDischargeCounter, snapshot.accumulatedDischargeMj != nil {
+                    existing.recordBatteryState(
+                        snapshot: snapshot,
+                        isExternalConnected: snapshot.externalConnected,
+                        wasExternalConnected: existing.plugTracking != nil
+                    )
+                    migrated = true
+                }
                 if migrated {
                     sessionStore.saveSession(existing)
                 }
@@ -103,6 +124,7 @@ public final class SessionCoordinator {
         let wasExternal = session.plugTracking != nil
         latestBattery = nowSnapshot
 
+        var didReset = false
         if nowSnapshot.externalConnected {
             if !wasExternal {
                 session.plugTracking = PlugTrackingState(
@@ -120,11 +142,17 @@ public final class SessionCoordinator {
                 plugPeakPercent: tracking.plugPeakPercent
             ) {
                 resetSession(at: nowSnapshot)
+                didReset = true
             }
         }
 
-        session.recordBatteryLevel(
-            rawCurrentMah: nowSnapshot.rawCurrentMah,
+        if wasExternal && !nowSnapshot.externalConnected && !didReset {
+            // Re-anchor USB PowerOut cursors so AC-period external draw is not attributed to battery.
+            session.anchorPowerOutSnapshots(powerProvider.latestPowerOutSnapshots())
+        }
+
+        session.recordBatteryState(
+            snapshot: nowSnapshot,
             isExternalConnected: nowSnapshot.externalConnected,
             wasExternalConnected: wasExternal
         )
@@ -195,6 +223,10 @@ public final class SessionCoordinator {
         let nowTs = snapshot.timestamp.timeIntervalSince1970
         let currentMaxID = powerProvider.latestRowID()
         let currentMaxHwID = powerProvider.latestHardwareRowID()
+        var seededPowerOut: [String: PowerOutPortState] = [:]
+        for snap in powerProvider.latestPowerOutSnapshots() {
+            seededPowerOut[String(snap.portIndex)] = PowerOutPortState(sample: snap)
+        }
         return TrackingSession(
             startTimestamp: nowTs,
             startRawMah: snapshot.rawCurrentMah,
@@ -207,8 +239,15 @@ public final class SessionCoordinator {
             plugTracking: snapshot.externalConnected
                 ? PlugTrackingState(plugStartPercent: snapshot.rawPercent, plugPeakPercent: snapshot.rawPercent)
                 : nil,
+            lastRawMah: snapshot.rawCurrentMah,
+            cumulativeDischargedJoules: 0,
+            lastDischargeAccumulatorMj: snapshot.accumulatedDischargeMj,
+            lastDischargeAccumulatorCount: snapshot.dischargeAccumulatorCount,
+            hasHardwareDischargeCounter: snapshot.accumulatedDischargeMj != nil && snapshot.dischargeAccumulatorCount != nil,
             lastSeenEnergyModelRowID: currentMaxHwID,
             hardwareEnergy: HardwareEnergyTotals(),
+            powerOutStateByPort: seededPowerOut,
+            hasSeededPowerOut: true,
             bootSessionID: bootSessionID
         )
     }
@@ -254,6 +293,51 @@ public final class SessionCoordinator {
                 session.addHardwareSample(sample)
             }
         }
+
+        ingestPowerOutSamples()
+    }
+
+    private func ingestPowerOutSamples() {
+        let latestSnapshots = powerProvider.latestPowerOutSnapshots()
+        guard !latestSnapshots.isEmpty else { return }
+
+        let hasNewOrChanged = latestSnapshots.contains { snap in
+            guard let prev = session.powerOutStateByPort[String(snap.portIndex)] else {
+                return true
+            }
+            return snap.id != prev.lastRowID
+        }
+        guard hasNewOrChanged else { return }
+
+        var cursors: [String: Int64] = [:]
+        var rotatedMinTimestamps: [String: TimeInterval] = [:]
+        for snap in latestSnapshots {
+            let key = String(snap.portIndex)
+            if let prev = session.powerOutStateByPort[key] {
+                if snap.id > 0 && snap.id < prev.lastRowID {
+                    // PowerOut table rotated: reset cursor and filter strictly after last seen timestamp.
+                    cursors[key] = 0
+                    rotatedMinTimestamps[key] = prev.lastTimestamp
+                } else {
+                    cursors[key] = prev.lastRowID
+                }
+            } else {
+                cursors[key] = 0
+            }
+        }
+
+        let samples = powerProvider.fetchPowerOutSamples(
+            afterRowIDByPort: cursors,
+            sinceTimestamp: session.startTimestamp
+        )
+        for sample in samples {
+            let key = String(sample.portIndex)
+            if let minTs = rotatedMinTimestamps[key], sample.timestamp <= minTs {
+                continue
+            }
+            session.addPowerOutSample(sample)
+        }
+        session.hasSeededPowerOut = true
     }
 
     private static func bootstrapSession(
@@ -264,6 +348,12 @@ public final class SessionCoordinator {
         let nowTs = currentBattery.timestamp.timeIntervalSince1970
         let history = powerProvider.fetchBatteryHistory(limit: 500)
         if let baseline = UsageCalculator.findCurrentSessionBaseline(from: history) {
+            let estimatedMah = UsageCalculator.estimateCumulativeDischargedMah(
+                historyNewestFirst: history,
+                sinceTimestamp: baseline.timestamp
+            )
+            let baselineVoltageV = baseline.voltageMv > 0 ? Double(baseline.voltageMv) / 1000.0 : Double(currentBattery.voltageMv) / 1000.0
+            let hasHwCounter = currentBattery.accumulatedDischargeMj != nil && currentBattery.dischargeAccumulatorCount != nil
             var session = TrackingSession(
                 startTimestamp: baseline.timestamp,
                 startRawMah: baseline.rawMah,
@@ -283,11 +373,12 @@ public final class SessionCoordinator {
                         plugPeakPercent: currentBattery.rawPercent
                     )
                     : nil,
-                cumulativeDischargedMah: UsageCalculator.estimateCumulativeDischargedMah(
-                    historyNewestFirst: history,
-                    sinceTimestamp: baseline.timestamp
-                ),
+                cumulativeDischargedMah: estimatedMah,
                 lastRawMah: currentBattery.rawCurrentMah,
+                cumulativeDischargedJoules: hasHwCounter ? estimatedMah * baselineVoltageV * 3.6 : 0,
+                lastDischargeAccumulatorMj: currentBattery.accumulatedDischargeMj,
+                lastDischargeAccumulatorCount: currentBattery.dischargeAccumulatorCount,
+                hasHardwareDischargeCounter: hasHwCounter,
                 bootSessionID: bootSessionID
             )
             let samples = powerProvider.fetchSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
@@ -298,6 +389,14 @@ public final class SessionCoordinator {
             for sample in hwSamples {
                 session.addHardwareSample(sample)
             }
+            let powerOutSamples = powerProvider.fetchPowerOutSamples(
+                afterRowIDByPort: [:],
+                sinceTimestamp: baseline.timestamp
+            )
+            for sample in powerOutSamples {
+                session.addPowerOutSample(sample)
+            }
+            session.hasSeededPowerOut = true
             session.lastBatteryTimestamp = nowTs
             return session
         }

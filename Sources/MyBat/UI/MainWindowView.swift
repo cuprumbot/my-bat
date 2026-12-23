@@ -112,7 +112,7 @@ struct MainWindowView: View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("\(summary.currentBattery.displayPercent)%")
+                    Text("\(summary.currentBattery.actualPercent)%")
                         .font(.system(size: 42, weight: .semibold))
                         .monospacedDigit()
                     Text(summary.currentBattery.stateLabel.statusDescription)

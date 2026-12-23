@@ -154,7 +154,9 @@ public enum UsageCalculator {
         let packJoules = max(session.fullPackJoules, currentBattery.fullPackJoules)
         let maxMah = Double(max(session.startRawMaxMah, currentBattery.rawMaxMah))
         let rawDropPercent: Double
-        if maxMah > 0 {
+        if session.hasHardwareDischargeCounter, packJoules > 0 {
+            rawDropPercent = max(0, session.cumulativeDischargedJoules / packJoules * 100.0)
+        } else if maxMah > 0 {
             if session.lastRawMah != nil {
                 rawDropPercent = max(0, session.cumulativeDischargedMah / maxMah * 100.0)
             } else {
@@ -275,6 +277,7 @@ public enum UsageCalculator {
         }
 
         let measuredDefs: [(id: String, name: String, symbol: String, joules: Double)] = [
+            ("__hw_usb_external__", "External USB Devices", "cable.connector", hardware.usbExternalJoules),
             ("__hw_memory_fabric__", "Memory & Fabric", "memorychip", hardware.memoryFabricJoules),
             ("__hw_gpu_overhead__", "Unattributed GPU Overhead", "cube", hardware.gpuOverheadJoules),
             ("__hw_display_engines__", "Display Engines", "display.2", hardware.displayEnginesJoules),
@@ -318,9 +321,10 @@ public enum UsageCalculator {
 
         let remainderPct = max(0, residualPct - measuredPctTotal)
         if remainderPct > 0.0001 {
+            let remainderName = hardware.usbExternalJoules > 0 ? "Backlight & Other" : "Backlight, USB & Other"
             items.append(HardwareSubItem(
                 id: "__hw_other__",
-                displayName: "Backlight, USB & Other",
+                displayName: remainderName,
                 symbolName: "sun.max",
                 percentOfBattery: remainderPct,
                 percentPerHour: makeRate(remainderPct),

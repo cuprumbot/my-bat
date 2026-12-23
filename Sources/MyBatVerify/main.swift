@@ -217,7 +217,7 @@ struct MyBatVerifyMain {
         }
         """.data(using: .utf8)!
         let decodedLegacy = try? JSONDecoder().decode(TrackingSession.self, from: legacyJSON)
-        check(decodedLegacy != nil && decodedLegacy?.cumulativeDischargedMah == 0 && decodedLegacy?.lastRawMah == nil && decodedLegacy?.lastSeenEnergyModelRowID == 0, "legacy session.json decodes cleanly")
+        check(decodedLegacy != nil && decodedLegacy?.cumulativeDischargedMah == 0 && decodedLegacy?.lastRawMah == nil && decodedLegacy?.lastSeenEnergyModelRowID == 0 && decodedLegacy?.hasSeededPowerOut == false && decodedLegacy?.hardwareEnergy.usbExternalJoules == 0 && decodedLegacy?.hasHardwareDischargeCounter == false && decodedLegacy?.cumulativeDischargedJoules == 0, "legacy session.json decodes cleanly")
 
         // 9. EnergyModel pro-rating and Screen and Hardware breakdown sum guarantee
         var hwSession = TrackingSession(
@@ -265,6 +265,161 @@ struct MyBatVerifyMain {
         check(TrackingSession.shouldResetForBoot(savedBootID: "BOOT-1", currentBootID: "BOOT-2"), "different boot ID resets session after restart/shutdown")
         check(!TrackingSession.shouldResetForBoot(savedBootID: nil, currentBootID: "BOOT-1"), "legacy nil boot ID migrates without wiping session")
         check(SystemBootID.current() != nil, "kern.bootsessionuuid readable on this Mac")
+
+        // 11. PowerOut USB-C external draw: pro-rating, deltas, duplicate ID guard, reset, anchor, and breakdown label
+        var usbSession = TrackingSession(
+            startTimestamp: 1000,
+            startRawMah: 4000,
+            startRawMaxMah: 4000,
+            startVoltageMv: 10000, // fullPack = 144,000 J (1% = 1,440 J)
+            startDisplayPercent: 100,
+            awakeSeconds: 3600
+        )
+        // First row spans 970..1030 (60s), session started at 1000 -> 50% overlap!
+        // Main = 2,700,000 mJ -> 50% = 1,350 J; VConn = 180,000 mJ -> 50% = 90 J; total = 1,440 J (1.0%)
+        usbSession.addPowerOutSample(PowerOutSample(
+            portIndex: 2, id: 1, timestamp: 1030,
+            accumulatedPowerMj: 2_700_000, accumulatorCount: 60,
+            vconnAccumulatedPowerMj: 180_000, vconnAccumulatorCount: 60
+        ))
+        checkApprox(usbSession.hardwareEnergy.usbExternalJoules, 1440.0, tolerance: 0.01, "PowerOut first row pro-rated to 1440 J")
+
+        // Duplicate row ID must be ignored
+        usbSession.addPowerOutSample(PowerOutSample(
+            portIndex: 2, id: 1, timestamp: 1030,
+            accumulatedPowerMj: 2_700_000, accumulatorCount: 60,
+            vconnAccumulatedPowerMj: 180_000, vconnAccumulatorCount: 60
+        ))
+        checkApprox(usbSession.hardwareEnergy.usbExternalJoules, 1440.0, tolerance: 0.01, "PowerOut duplicate ID ignored")
+
+        // Normal monotonic increment: +1,350,000 mJ main + +90,000 mJ vconn = +1,440 J (total = 2,880 J = 2.0%)
+        usbSession.addPowerOutSample(PowerOutSample(
+            portIndex: 2, id: 2, timestamp: 1090,
+            accumulatedPowerMj: 4_050_000, accumulatorCount: 120,
+            vconnAccumulatedPowerMj: 270_000, vconnAccumulatorCount: 120
+        ))
+        checkApprox(usbSession.hardwareEnergy.usbExternalJoules, 2880.0, tolerance: 0.01, "PowerOut monotonic delta adds 1440 J")
+
+        // Accumulator reset (unplug/replug after 1090): +680,000 mJ main + +40,000 mJ vconn = +720 J (total = 3,600 J = 2.5%)
+        usbSession.addPowerOutSample(PowerOutSample(
+            portIndex: 2, id: 3, timestamp: 1150,
+            accumulatedPowerMj: 680_000, accumulatorCount: 40,
+            vconnAccumulatedPowerMj: 40_000, vconnAccumulatorCount: 40
+        ))
+        checkApprox(usbSession.hardwareEnergy.usbExternalJoules, 3600.0, tolerance: 0.01, "PowerOut accumulator reset counts fresh energy")
+
+        // Re-anchoring must not add energy
+        usbSession.anchorPowerOutSnapshots([PowerOutSample(
+            portIndex: 2, id: 10, timestamp: 1500,
+            accumulatedPowerMj: 10_000_000, accumulatorCount: 500,
+            vconnAccumulatedPowerMj: 500_000, vconnAccumulatorCount: 500
+        )])
+        checkApprox(usbSession.hardwareEnergy.usbExternalJoules, 3600.0, tolerance: 0.01, "PowerOut anchor does not add AC-period energy")
+
+        // Verify summary includes External USB Devices (2.5%) and renames remainder to Backlight & Other (2.5%)
+        usbSession.recordBatteryLevel(rawCurrentMah: 3800, isExternalConnected: false, wasExternalConnected: false) // 5.0% drop
+        let usbSummary = UsageCalculator.computeSummary(
+            session: usbSession,
+            currentBattery: hwBat,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        let usbItem = usbSummary.hardwareBreakdown.first { $0.id == "__hw_usb_external__" }
+        let otherItem = usbSummary.hardwareBreakdown.first { $0.id == "__hw_other__" }
+        check(usbItem != nil && usbItem?.isMeasured == true && usbItem?.displayName == "External USB Devices", "External USB Devices measured sub-row present")
+        checkApprox(usbItem?.percentOfBattery ?? 0, 2.5, tolerance: 0.01, "External USB Devices = 2.5%")
+        check(otherItem?.displayName == "Backlight & Other", "remainder renamed to Backlight & Other when USB is measured")
+        checkApprox(otherItem?.percentOfBattery ?? 0, 2.5, tolerance: 0.01, "Backlight & Other = 2.5%")
+        let usbBreakdownSum = usbSummary.hardwareBreakdown.reduce(0) { $0 + $1.percentOfBattery }
+        checkApprox(usbBreakdownSum, usbSummary.screenAndHardware?.percentOfBattery ?? 0, tolerance: 0.001, "USB hardware breakdown sums exactly to Screen and Hardware")
+
+        // 12. Option B: actualPercent, two's-complement odometer decoding, top-up stability, and migration
+        let decodedNeg = BatteryMonitor.decodeDischargeMagnitudeMj(NSNumber(value: UInt64(18446744073633922579)))
+        checkApprox(decodedNeg ?? 0, 75_629_037.0, tolerance: 0.1, "two's-complement negative AccumulatedBatteryDischarge decoded")
+        let decodedPos = BatteryMonitor.decodeDischargeMagnitudeMj(NSNumber(value: Int64(12_345_678)))
+        checkApprox(decodedPos ?? 0, 12_345_678.0, tolerance: 0.1, "positive AccumulatedBatteryDischarge decoded")
+        check(BatteryMonitor.decodeDischargeMagnitudeMj(nil) == nil, "nil telemetry returns nil")
+
+        let cappedTop = BatterySnapshot(displayPercent: 80, rawCurrentMah: 3852, rawMaxMah: 4616, voltageMv: 12694, externalConnected: false, isCharging: false)
+        let midDrop = BatterySnapshot(displayPercent: 69, rawCurrentMah: 3021, rawMaxMah: 4581, voltageMv: 11888, externalConnected: false, isCharging: false)
+        let noRaw = BatterySnapshot(displayPercent: 55, rawCurrentMah: 0, rawMaxMah: 0, voltageMv: 0, externalConnected: false, isCharging: false)
+        check(cappedTop.actualPercent == 83, "actualPercent reports real 83% when macOS caps display at 80%")
+        check(midDrop.actualPercent == 66, "actualPercent rounds 65.95% to 66%")
+        check(noRaw.actualPercent == 55, "actualPercent falls back to displayPercent when rawMaxMah == 0")
+
+        // Hardware odometer tracking: unaffected by rawMaxMah sag or small AC top-ups
+        var odoSession = TrackingSession(
+            startTimestamp: 1000,
+            startRawMah: 4000,
+            startRawMaxMah: 4000,
+            startVoltageMv: 10000, // fullPack = 144,000 J (1% = 1,440 J)
+            startDisplayPercent: 100,
+            awakeSeconds: 3600,
+            cumulativeDischargedJoules: 0,
+            lastDischargeAccumulatorMj: 10_000_000,
+            lastDischargeAccumulatorCount: 100,
+            hasHardwareDischargeCounter: true
+        )
+        // Discharge +2,880,000 mJ (+2,880 J = 2.0%) while rawMaxMah sags slightly (4000 -> 3950)
+        let odoTick1 = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 1600),
+            displayPercent: 98, rawCurrentMah: 3870, rawMaxMah: 3950, voltageMv: 10000,
+            externalConnected: false, isCharging: false,
+            accumulatedDischargeMj: 12_880_000, dischargeAccumulatorCount: 700
+        )
+        odoSession.recordBatteryState(snapshot: odoTick1, isExternalConnected: false, wasExternalConnected: false)
+        // Brief AC top-up: odometer jumps slightly on plug-in; must NOT be counted
+        let odoPlug = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 1700),
+            displayPercent: 99, rawCurrentMah: 3920, rawMaxMah: 4000, voltageMv: 10000,
+            externalConnected: true, isCharging: true,
+            accumulatedDischargeMj: 13_000_000, dischargeAccumulatorCount: 720
+        )
+        odoSession.recordBatteryState(snapshot: odoPlug, isExternalConnected: true, wasExternalConnected: false)
+        // Unplug: re-anchor only
+        let odoUnplug = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 1800),
+            displayPercent: 99, rawCurrentMah: 3920, rawMaxMah: 4000, voltageMv: 10000,
+            externalConnected: false, isCharging: false,
+            accumulatedDischargeMj: 13_000_000, dischargeAccumulatorCount: 720
+        )
+        odoSession.recordBatteryState(snapshot: odoUnplug, isExternalConnected: false, wasExternalConnected: true)
+        // Resume discharge: +1,440,000 mJ (+1,440 J = 1.0%; total = 4,320 J = 3.0%)
+        let odoTick2 = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 2100),
+            displayPercent: 98, rawCurrentMah: 3880, rawMaxMah: 4000, voltageMv: 10000,
+            externalConnected: false, isCharging: false,
+            accumulatedDischargeMj: 14_440_000, dischargeAccumulatorCount: 1020
+        )
+        odoSession.recordBatteryState(snapshot: odoTick2, isExternalConnected: false, wasExternalConnected: false)
+        // Backwards counter reset must re-anchor without jumping
+        let odoReset = BatterySnapshot(
+            timestamp: Date(timeIntervalSince1970: 2200),
+            displayPercent: 98, rawCurrentMah: 3880, rawMaxMah: 4000, voltageMv: 10000,
+            externalConnected: false, isCharging: false,
+            accumulatedDischargeMj: 500_000, dischargeAccumulatorCount: 10
+        )
+        odoSession.recordBatteryState(snapshot: odoReset, isExternalConnected: false, wasExternalConnected: false)
+        checkApprox(odoSession.cumulativeDischargedJoules, 4320.0, tolerance: 0.01, "hardware odometer counts 4320 J across top-up and ignores reset jump")
+
+        let odoSummary = UsageCalculator.computeSummary(
+            session: odoSession,
+            currentBattery: odoReset,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        checkApprox(odoSummary.batteryDropPercent, 3.0, tolerance: 0.01, "Option B summary uses hardware odometer (3.0%)")
+
+        // Migrating a legacy mAh-only session preserves prior progress as joules
+        var migrating = TrackingSession(
+            startTimestamp: 1000, startRawMah: 4000, startRawMaxMah: 4000, startVoltageMv: 10000, startDisplayPercent: 100,
+            cumulativeDischargedMah: 200, lastRawMah: 3800 // 200 * 10 * 3.6 = 7,200 J (5.0%)
+        )
+        migrating.recordBatteryState(snapshot: odoTick1, isExternalConnected: false, wasExternalConnected: false)
+        check(migrating.hasHardwareDischargeCounter, "migration enables hardware discharge counter")
+        checkApprox(migrating.cumulativeDischargedJoules, 7200.0, tolerance: 0.01, "migration preserves 200 mAh as 7200 J")
     }
 
     private static func runLiveProbe() {
@@ -304,6 +459,9 @@ struct MyBatVerifyMain {
         samples.forEach { session.addSample($0) }
         let hwSamples = provider.fetchHardwareSamples(afterRowID: 0, sinceTimestamp: baseline.timestamp)
         hwSamples.forEach { session.addHardwareSample($0) }
+        let powerOutSamples = provider.fetchPowerOutSamples(afterRowIDByPort: [:], sinceTimestamp: baseline.timestamp)
+        powerOutSamples.forEach { session.addPowerOutSample($0) }
+        session.hasSeededPowerOut = true
 
         let summary = UsageCalculator.computeSummary(
             session: session,
@@ -313,9 +471,9 @@ struct MyBatVerifyMain {
             dataSourceName: provider.name
         )
 
-        print("Live probe (\(currentBattery.stateLabel.rawValue) \(currentBattery.displayPercent)%):")
+        print("Live probe (\(currentBattery.stateLabel.rawValue) \(currentBattery.actualPercent)% [macOS \(currentBattery.displayPercent)%]):")
         print("  Since \(UsageFormatting.sessionStartTime(summary.sessionStart)) · \(UsageFormatting.duration(summary.elapsedSessionSeconds)) awake · \(UsageFormatting.dropPercent(summary.batteryDropPercent))")
-        print("  Samples loaded: \(samples.count) coalition, \(hwSamples.count) hardware")
+        print("  Samples loaded: \(samples.count) coalition, \(hwSamples.count) hardware, \(powerOutSamples.count) powerOut")
         for app in summary.topApps {
             print("  - \(app.displayName): \(UsageFormatting.percent(app.percentOfBattery))  \(UsageFormatting.rate(app.percentPerHour))  (\(UsageFormatting.duration(app.activeSeconds)))")
         }
