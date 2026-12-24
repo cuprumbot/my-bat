@@ -437,6 +437,40 @@ struct MyBatVerifyMain {
         )
         checkApprox(spikeSummary.batteryDropPercent, 3.0, tolerance: 0.001, "charging voltage spike does not shrink batteryDropPercent")
         checkApprox(spikeSummary.screenAndHardware?.percentOfBattery ?? 0, 3.0, tolerance: 0.001, "charging voltage spike does not shrink Screen and Hardware")
+
+        // 14. macOS System breakdown: top 5 daemons + Other System remainder summing exactly to macOS System
+        var sysSession = TrackingSession(
+            startTimestamp: 1000,
+            startRawMah: 4000,
+            startRawMaxMah: 4000,
+            startVoltageMv: 10000, // fullPack = 144,000 J (1% = 1,440 J)
+            startDisplayPercent: 100,
+            awakeSeconds: 3600
+        )
+        let sysSamples: [CoalitionSample] = [
+            CoalitionSample(id: 1, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.campo", cpuEnergyNj: 2_880e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 2.0%
+            CoalitionSample(id: 2, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.WindowServer", cpuEnergyNj: 1_440e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 1.0%
+            CoalitionSample(id: 3, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.corespotlightd", cpuEnergyNj: 720e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 0.5%
+            CoalitionSample(id: 4, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.systemsettingsagent", cpuEnergyNj: 432e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 0.3%
+            CoalitionSample(id: 5, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.kernel_task", cpuEnergyNj: 288e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 0.2%
+            CoalitionSample(id: 6, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.notifyd", cpuEnergyNj: 144e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600), // 0.1%
+            CoalitionSample(id: 7, startTimestamp: 1000, endTimestamp: 4600, bundleId: "", launchdName: "com.apple.logd", cpuEnergyNj: 144e9, gpuEnergyNj: 0, aneEnergyNj: 0, timeNonemptySeconds: 3600) // 0.1%
+        ]
+        sysSamples.forEach { sysSession.addSample($0) }
+        sysSession.recordBatteryLevel(rawCurrentMah: 3600, isExternalConnected: false, wasExternalConnected: false) // 10% drop
+        let sysSummary = UsageCalculator.computeSummary(
+            session: sysSession,
+            currentBattery: endBat,
+            classifier: classifier,
+            settings: settings,
+            dataSourceName: "Stub"
+        )
+        check(sysSummary.systemBreakdown.count == 6, "system breakdown has top 5 daemons + Other System")
+        check(sysSummary.systemBreakdown.first?.displayName == "campo", "leading com.apple. prefix stripped cleanly")
+        check(sysSummary.systemBreakdown.last?.displayName == "Other System" && sysSummary.systemBreakdown.last?.isRemainder == true, "Other System remainder row present")
+        checkApprox(sysSummary.systemBreakdown.last?.percentOfBattery ?? 0, 0.2, tolerance: 0.001, "Other System = 0.2%")
+        let sysBreakdownSum = sysSummary.systemBreakdown.reduce(0) { $0 + $1.percentOfBattery }
+        checkApprox(sysBreakdownSum, sysSummary.macOSSystem?.percentOfBattery ?? 0, tolerance: 0.001, "system breakdown sums exactly to macOS System")
     }
 
     private static func runLiveProbe() {
@@ -496,6 +530,10 @@ struct MyBatVerifyMain {
         }
         if let sys = summary.macOSSystem {
             print("  - \(sys.displayName): \(UsageFormatting.percent(sys.percentOfBattery))  \(UsageFormatting.rate(sys.percentPerHour))")
+            for sub in summary.systemBreakdown {
+                let tag = sub.isRemainder ? "remainder" : "daemon"
+                print("      · \(sub.displayName): \(UsageFormatting.percent(sub.percentOfBattery))  \(UsageFormatting.rate(sub.percentPerHour))  [\(tag)]")
+            }
         }
         if let hw = summary.screenAndHardware {
             print("  - \(hw.displayName): \(UsageFormatting.percent(hw.percentOfBattery))  \(UsageFormatting.rate(hw.percentPerHour))")

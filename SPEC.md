@@ -88,6 +88,10 @@ Open with `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`, URI `file:<encodedPath>?mode
   $$\text{Pct}_{\text{hw}} = \max\!\left(0,\; B_{\text{drop}} - \sum_i \text{Pct}_i - \text{Pct}_{\text{sys}}\right)$$
 - **Exact sum guarantee:** `Apps + macOS System + Screen and Hardware = B_drop`.
 
+### `macOS System` Sub-Breakdown
+
+Groups the top 5 non-user-app coalitions by `%` (stripping a leading `com.apple.` prefix for readability) plus an `Other System` remainder row so the sub-rows sum exactly to `macOS System`.
+
 ### `Screen and Hardware` Sub-Breakdown
 
 Each `EnergyModel` row is pro-rated across `session.startTimestamp` by `overlap / SampleTime` so pre-reset energy never leaks into a fresh session:
@@ -171,6 +175,7 @@ Using AppKit `NSStatusItem` with `sendAction(on: [.leftMouseUp, .rightMouseUp])`
 - Header summary + **Reset** (confirmation dialog) + **Settings** gear sheet.
 - Sortable **Used** / **Rate** column headers (`nil` rates sorted last).
 - Full-view filtering: shows real apps where `percentOfBattery >= hideThresholdPercent` **OR** app is in the user's watchlist with `energyJoules > 0`. Everything else collapses behind `▸ Show N small spenders (< X.X%)`.
+- Expandable **`macOS System`** row disclosing the top 5 system daemons plus `Other System`.
 - Expandable **`Screen and Hardware`** row disclosing real `EnergyModel` and `PowerOut<N>` sub-rows (`External USB Devices` when `> 0`) plus `Backlight & Other` (or `Backlight, USB & Other` when no USB draw is measured).
 - **Dock & app switcher behavior:** Launch with `LSUIElement = true` / `.accessory`. Switch to `.regular` when opening the main window (shows in Dock & `⌘Tab`), handle `applicationShouldHandleReopen`, and switch back to `.accessory` on red-button window close (stays running in menu bar without requiring `⌘Q`).
 
@@ -205,6 +210,6 @@ Using AppKit `NSStatusItem` with `sendAction(on: [.leftMouseUp, .rightMouseUp])`
   - `MyBatVerify` (zero-dependency unit-check and live-probe CLI — avoids `XCTest`, which is absent in Command Line Tools-only environments)
 - **App bundle script (`Scripts/build-app.sh`):** Runs `swift build -c <config>`, assembles `build/MyBat.app/Contents/{MacOS,Resources}`, copies `Info.plist` and `AppIcon.icns`, applies ad-hoc `codesign --force --sign - --deep`, and verifies with `codesign --verify --deep --strict`.
 - **Verification criteria:**
-  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug` at `> 5%` or `>= 80%`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, `PowerOut<N>` deltas/resets/pro-rating/re-anchoring, Option B hardware odometer + two's-complement decoding + `actualPercent`, charging-voltage spike invariance, reboot UUID detection).
+  - All deterministic unit checks in `MyBatVerify` pass (`shouldResetOnUnplug` at `> 5%` or `>= 80%`, `BAT`/`CHG`/`PLG` labels, `time_nonempty` scaling, direct-share sum guarantee, 5-min rate floor, popover cap, watchlist exemption, cumulative discharge + jitter resistance, legacy JSON decoding, `EnergyModel` overlap pro-rating, `PowerOut<N>` deltas/resets/pro-rating/re-anchoring, Option B hardware odometer + two's-complement decoding + `actualPercent`, charging-voltage spike invariance, `macOS System` breakdown sum guarantee, reboot UUID detection).
   - Live `top` check confirms `0.0%` idle CPU, `0.0` power impact, minimal idle wakeups, and `< 20 MB` private memory footprint.
   - Light/Dark Mode menu bar visibility verified on both dark and light wallpapers.

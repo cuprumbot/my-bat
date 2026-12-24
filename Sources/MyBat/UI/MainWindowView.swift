@@ -10,6 +10,7 @@ enum UsageSortColumn {
 final class MainWindowUIState: ObservableObject {
     @Published var sortColumn: UsageSortColumn = .used
     @Published var showSmallSpenders = false
+    @Published var showSystemBreakdown = false
     @Published var showHardwareBreakdown = false
     @Published var showResetConfirmation = false
     @Published var showSettingsSheet = false
@@ -74,7 +75,7 @@ struct MainWindowView: View {
                                     .padding(.horizontal, 26)
                             }
                             if let system = summary.macOSSystem {
-                                usageRow(system, maxBarPercent: maxBarPercent, isMuted: true)
+                                macOSSystemSection(system, maxBarPercent: maxBarPercent)
                             }
                             if let hardware = summary.screenAndHardware {
                                 if summary.macOSSystem != nil {
@@ -97,6 +98,7 @@ struct MainWindowView: View {
             Button("Reset", role: .destructive) {
                 viewModel.resetNow()
                 uiState.showSmallSpenders = false
+                uiState.showSystemBreakdown = false
                 uiState.showHardwareBreakdown = false
             }
             Button("Cancel", role: .cancel) {}
@@ -264,6 +266,45 @@ struct MainWindowView: View {
     }
 
     @ViewBuilder
+    private func macOSSystemSection(_ system: AppUsage, maxBarPercent: Double) -> some View {
+        let items = summary.systemBreakdown
+        if items.isEmpty {
+            usageRow(system, maxBarPercent: maxBarPercent, isMuted: true)
+        } else {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    uiState.showSystemBreakdown.toggle()
+                }
+            } label: {
+                expandableHeaderRow(
+                    system,
+                    symbolName: "gearshape",
+                    isExpanded: uiState.showSystemBreakdown,
+                    maxBarPercent: maxBarPercent
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if uiState.showSystemBreakdown {
+                ForEach(items) { item in
+                    Divider()
+                        .padding(.leading, 94)
+                        .padding(.trailing, 26)
+                    breakdownSubRow(
+                        name: item.displayName,
+                        symbolName: item.isRemainder ? "ellipsis.circle" : "gearshape.2",
+                        percent: item.percentOfBattery,
+                        rate: item.percentPerHour,
+                        isPrimary: !item.isRemainder,
+                        maxBarPercent: max(system.percentOfBattery, 0.1)
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func screenAndHardwareSection(_ hardware: AppUsage, maxBarPercent: Double) -> some View {
         let items = summary.hardwareBreakdown
         if items.isEmpty {
@@ -274,8 +315,13 @@ struct MainWindowView: View {
                     uiState.showHardwareBreakdown.toggle()
                 }
             } label: {
-                hardwareHeaderRow(hardware, maxBarPercent: maxBarPercent)
-                    .contentShape(Rectangle())
+                expandableHeaderRow(
+                    hardware,
+                    symbolName: "display",
+                    isExpanded: uiState.showHardwareBreakdown,
+                    maxBarPercent: maxBarPercent
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -284,17 +330,29 @@ struct MainWindowView: View {
                     Divider()
                         .padding(.leading, 94)
                         .padding(.trailing, 26)
-                    hardwareSubRow(item, maxBarPercent: max(hardware.percentOfBattery, 0.1))
+                    breakdownSubRow(
+                        name: item.displayName,
+                        symbolName: item.symbolName,
+                        percent: item.percentOfBattery,
+                        rate: item.percentPerHour,
+                        isPrimary: item.isMeasured,
+                        maxBarPercent: max(hardware.percentOfBattery, 0.1)
+                    )
                 }
             }
         }
     }
 
-    private func hardwareHeaderRow(_ item: AppUsage, maxBarPercent: Double) -> some View {
+    private func expandableHeaderRow(
+        _ item: AppUsage,
+        symbolName: String,
+        isExpanded: Bool,
+        maxBarPercent: Double
+    ) -> some View {
         let ratio = maxBarPercent > 0 ? min(1, max(0, item.percentOfBattery / maxBarPercent)) : 0
 
         return HStack(spacing: 16) {
-            Image(systemName: "display")
+            Image(systemName: symbolName)
                 .font(.system(size: 20))
                 .foregroundStyle(.secondary)
                 .frame(width: 30, height: 30)
@@ -306,7 +364,7 @@ struct MainWindowView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Image(systemName: uiState.showHardwareBreakdown ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
@@ -341,17 +399,24 @@ struct MainWindowView: View {
         .padding(.vertical, 12)
     }
 
-    private func hardwareSubRow(_ item: HardwareSubItem, maxBarPercent: Double) -> some View {
-        let ratio = maxBarPercent > 0 ? min(1, max(0, item.percentOfBattery / maxBarPercent)) : 0
+    private func breakdownSubRow(
+        name: String,
+        symbolName: String,
+        percent: Double,
+        rate: Double?,
+        isPrimary: Bool,
+        maxBarPercent: Double
+    ) -> some View {
+        let ratio = maxBarPercent > 0 ? min(1, max(0, percent / maxBarPercent)) : 0
 
         return HStack(spacing: 12) {
-            Image(systemName: item.symbolName)
+            Image(systemName: symbolName)
                 .font(.system(size: 15))
                 .foregroundStyle(.tertiary)
                 .frame(width: 22, height: 22)
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.displayName)
+                Text(name)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -363,7 +428,7 @@ struct MainWindowView: View {
                             .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.28))
                         if ratio > 0 {
                             Capsule()
-                                .fill(item.isMeasured ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.30))
+                                .fill(isPrimary ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.30))
                                 .frame(width: max(2, proxy.size.width * ratio))
                         }
                     }
@@ -371,13 +436,13 @@ struct MainWindowView: View {
                 .frame(height: 4)
             }
 
-            Text(UsageFormatting.percent(item.percentOfBattery))
+            Text(UsageFormatting.percent(percent))
                 .font(.system(size: 16))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .frame(width: 88, alignment: .trailing)
 
-            Text(UsageFormatting.rate(item.percentPerHour))
+            Text(UsageFormatting.rate(rate))
                 .font(.system(size: 15))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()

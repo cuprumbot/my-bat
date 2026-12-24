@@ -299,6 +299,28 @@ public struct HardwareEnergyTotals: Codable, Equatable, Sendable {
     }
 }
 
+public struct SystemSubItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let percentOfBattery: Double
+    public let percentPerHour: Double?
+    public let isRemainder: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        percentOfBattery: Double,
+        percentPerHour: Double?,
+        isRemainder: Bool
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.percentOfBattery = percentOfBattery
+        self.percentPerHour = percentPerHour
+        self.isRemainder = isRemainder
+    }
+}
+
 public struct HardwareSubItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let displayName: String
@@ -714,6 +736,7 @@ public struct UsageSummary: Equatable, Sendable {
     public let topApps: [AppUsage]
     public let allApps: [AppUsage]
     public let macOSSystem: AppUsage?
+    public let systemBreakdown: [SystemSubItem]
     public let screenAndHardware: AppUsage?
     public let hardwareBreakdown: [HardwareSubItem]
     public let dataSourceName: String
@@ -726,6 +749,7 @@ public struct UsageSummary: Equatable, Sendable {
         topApps: [AppUsage],
         allApps: [AppUsage],
         macOSSystem: AppUsage?,
+        systemBreakdown: [SystemSubItem] = [],
         screenAndHardware: AppUsage?,
         hardwareBreakdown: [HardwareSubItem] = [],
         dataSourceName: String
@@ -737,6 +761,7 @@ public struct UsageSummary: Equatable, Sendable {
         self.topApps = topApps
         self.allApps = allApps
         self.macOSSystem = macOSSystem
+        self.systemBreakdown = systemBreakdown
         self.screenAndHardware = screenAndHardware
         self.hardwareBreakdown = hardwareBreakdown
         self.dataSourceName = dataSourceName

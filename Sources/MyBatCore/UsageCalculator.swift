@@ -9,6 +9,7 @@ public enum UsageCalculator {
     public static let defaultChargeGainResetThreshold = 5.0
     public static let defaultChargeLimitResetThreshold = 80.0
     public static let popoverMaxRealApps = 5
+    public static let maxSystemBreakdownDaemons = 5
 
     /// Returns true if unplugging after this plug session should start a fresh tracking session.
     public static func shouldResetOnUnplug(
@@ -172,6 +173,7 @@ public enum UsageCalculator {
 
         var appEntries: [AppUsage] = []
         var systemEnergyJoules = 0.0
+        var systemCoalitions: [(id: String, name: String, joules: Double)] = []
 
         for (key, item) in session.accumulatedByKey {
             guard item.energyJoules > 0 else { continue }
@@ -196,6 +198,8 @@ public enum UsageCalculator {
                 ))
             } else {
                 systemEnergyJoules += item.energyJoules
+                let label = cleanSystemDaemonName(bundleId: item.bundleId, launchdName: item.launchdName, fallback: key)
+                systemCoalitions.append((id: key, name: label, joules: item.energyJoules))
             }
         }
 
@@ -240,6 +244,14 @@ public enum UsageCalculator {
             percentPerHour: residualRate
         ) : nil
 
+        let systemBreakdown = buildSystemBreakdown(
+            coalitions: systemCoalitions,
+            systemPct: systemPct,
+            packJoules: packJoules,
+            awakeSeconds: sessionAwakeSeconds,
+            minRateSeconds: minRateSeconds
+        )
+
         let hardwareBreakdown = buildHardwareBreakdown(
             hardware: session.hardwareEnergy,
             residualPct: residualPct,
@@ -256,10 +268,71 @@ public enum UsageCalculator {
             topApps: topApps,
             allApps: appEntries,
             macOSSystem: macOSSystem,
+            systemBreakdown: systemBreakdown,
             screenAndHardware: screenAndHardware,
             hardwareBreakdown: hardwareBreakdown,
             dataSourceName: dataSourceName
         )
+    }
+
+    private static func cleanSystemDaemonName(bundleId: String, launchdName: String, fallback: String) -> String {
+        let raw = !bundleId.isEmpty ? bundleId : (!launchdName.isEmpty ? launchdName : fallback)
+        if raw.hasPrefix("com.apple.") {
+            let trimmed = String(raw.dropFirst("com.apple.".count))
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return raw
+    }
+
+    private static func buildSystemBreakdown(
+        coalitions: [(id: String, name: String, joules: Double)],
+        systemPct: Double,
+        packJoules: Double,
+        awakeSeconds: Double,
+        minRateSeconds: Double
+    ) -> [SystemSubItem] {
+        guard systemPct > 0.0001, packJoules > 0, !coalitions.isEmpty else { return [] }
+        let awakeHours = awakeSeconds / 3600.0
+        func makeRate(_ pct: Double) -> Double? {
+            guard awakeSeconds >= minRateSeconds, awakeHours > 0 else { return nil }
+            return pct / awakeHours
+        }
+
+        let sorted = coalitions
+            .map { (id: $0.id, name: $0.name, pct: $0.joules / packJoules * 100.0) }
+            .filter { $0.pct > 0.0001 }
+            .sorted {
+                if $0.pct != $1.pct {
+                    return $0.pct > $1.pct
+                }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+
+        let top = Array(sorted.prefix(maxSystemBreakdownDaemons))
+        var items: [SystemSubItem] = top.map {
+            SystemSubItem(
+                id: "__sys_\($0.id)",
+                displayName: $0.name,
+                percentOfBattery: $0.pct,
+                percentPerHour: makeRate($0.pct),
+                isRemainder: false
+            )
+        }
+
+        let topSum = top.reduce(0) { $0 + $1.pct }
+        let otherPct = max(0, systemPct - topSum)
+        if otherPct > 0.0001 {
+            items.append(SystemSubItem(
+                id: "__sys_other__",
+                displayName: "Other System",
+                percentOfBattery: otherPct,
+                percentPerHour: makeRate(otherPct),
+                isRemainder: true
+            ))
+        }
+        return items
     }
 
     private static func buildHardwareBreakdown(
